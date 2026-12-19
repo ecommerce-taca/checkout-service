@@ -6,6 +6,7 @@ import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
+import org.springframework.web.servlet.resource.NoResourceFoundException;
 
 @RestControllerAdvice
 public class ApiExceptionHandler {
@@ -13,6 +14,11 @@ public class ApiExceptionHandler {
     public ResponseEntity<Map<String, ApiError>> business(CheckoutException exception) {
         return ResponseEntity.status(exception.status()).body(Map.of("error",
                 new ApiError(exception.code(), exception.getMessage(), Map.of(), traceId())));
+    }
+    @ExceptionHandler(NoResourceFoundException.class)
+    public ResponseEntity<Map<String, ApiError>> missingRoute(NoResourceFoundException exception) {
+        return ResponseEntity.status(HttpStatus.NOT_FOUND).body(Map.of("error",
+                new ApiError("CHECKOUT_ROUTE_NOT_FOUND", "Route not found", Map.of(), traceId())));
     }
     @ExceptionHandler(Exception.class)
     public ResponseEntity<Map<String, ApiError>> unexpected(Exception exception) {

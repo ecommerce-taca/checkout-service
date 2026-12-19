@@ -15,7 +15,7 @@ import org.springframework.stereotype.Component;
 import org.springframework.web.filter.OncePerRequestFilter;
 import tools.jackson.databind.ObjectMapper;
 
-@Component
+@Component("checkoutRequestContextFilter")
 public class RequestContextFilter extends OncePerRequestFilter {
     private final byte[] internalToken;
     private final byte[] gatewayToken;
