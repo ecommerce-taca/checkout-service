@@ -38,6 +38,7 @@ public class RequestContextFilter extends OncePerRequestFilter {
         String traceId = traceparent != null && traceparent.matches(
                 "00-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}") ? traceparent.substring(3, 35) : "";
         response.setHeader("X-Request-ID", requestId);
+        request.setAttribute("checkout.request_id", requestId);
         try (MDC.MDCCloseable ignored = MDC.putCloseable("request_id", requestId)) {
             MDC.put("trace_id", traceId);
             String path = request.getRequestURI();

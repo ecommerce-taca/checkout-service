@@ -12,6 +12,9 @@ spring:
 server:
   port: ${PORT:8080}
 checkout:
+  cart:
+    base-url: ${CHECKOUT_CART_BASE_URL:http://localhost:8082}
+    internal-token: ${CHECKOUT_CART_INTERNAL_TOKEN:}
   security:
     internal-token: ${CHECKOUT_INTERNAL_TOKEN:}
     gateway-token: ${CHECKOUT_GATEWAY_TOKEN:}
