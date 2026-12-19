@@ -1,0 +1,28 @@
+spring:
+  application:
+    name: checkout-service
+  datasource:
+    url: ${CHECKOUT_DB_URL:jdbc:mysql://localhost:3306/checkoutdb}
+    username: ${CHECKOUT_DB_USER:checkout}
+    password: ${CHECKOUT_DB_PASSWORD:}
+  flyway:
+    enabled: true
+  kafka:
+    bootstrap-servers: ${KAFKA_BOOTSTRAP_SERVERS:localhost:9092}
+server:
+  port: ${PORT:8080}
+checkout:
+  security:
+    internal-token: ${CHECKOUT_INTERNAL_TOKEN:}
+    gateway-token: ${CHECKOUT_GATEWAY_TOKEN:}
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info
+logging:
+  structured:
+    format:
+      console: ecs
+  level:
+    root: INFO
