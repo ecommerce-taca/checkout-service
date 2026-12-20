@@ -32,16 +32,19 @@ public class RequestContextFilter extends OncePerRequestFilter {
     protected void doFilterInternal(HttpServletRequest request, HttpServletResponse response, FilterChain chain)
             throws ServletException, IOException {
         String rawId = request.getHeader("X-Request-ID");
-        String requestId = rawId == null || rawId.isBlank() || rawId.length() > 64
+        String requestId = rawId == null || !rawId.matches("[A-Za-z0-9._:-]{1,64}")
                 ? UUID.randomUUID().toString() : rawId;
         String traceparent = request.getHeader("traceparent");
-        String traceId = traceparent != null && traceparent.matches(
-                "00-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}") ? traceparent.substring(3, 35) : "";
+        String traceId = validTrace(traceparent) ? traceparent.substring(3, 35) : "";
         response.setHeader("X-Request-ID", requestId);
         request.setAttribute("checkout.request_id", requestId);
         try (MDC.MDCCloseable ignored = MDC.putCloseable("request_id", requestId)) {
             MDC.put("trace_id", traceId);
             String path = request.getRequestURI();
+            if (path.startsWith("/actuator/") && !trusted(internalToken, request.getHeader("X-Internal-Service-Token"))) {
+                reject(response, "CHECKOUT_UNAUTHENTICATED", traceId, 401);
+                return;
+            }
             if ((path.startsWith("/api/v1/internal/") || path.startsWith("/internal/")) && !trusted(internalToken, request.getHeader("X-Internal-Service-Token"))) {
                 reject(response, "CHECKOUT_UNAUTHENTICATED", traceId, 401);
                 return;
@@ -79,6 +82,11 @@ public class RequestContextFilter extends OncePerRequestFilter {
     private static boolean trusted(byte[] expected, String supplied) {
         return expected.length > 0 && supplied != null &&
                 MessageDigest.isEqual(expected, supplied.getBytes(StandardCharsets.UTF_8));
+    }
+
+    public static boolean validTrace(String value) {
+        return value!=null && value.matches("00-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}")
+                && !value.substring(3,35).equals("0".repeat(32)) && !value.substring(36,52).equals("0".repeat(16));
     }
     private void reject(HttpServletResponse response, String code, String traceId, int status) throws IOException {
         response.setStatus(status);
