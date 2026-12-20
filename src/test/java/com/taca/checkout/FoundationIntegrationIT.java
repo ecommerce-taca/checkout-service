@@ -58,7 +58,17 @@ class FoundationIntegrationIT {
     @Autowired MockMvc http;
     @Autowired VoucherRedemptionService redemptions;
     @Autowired PreviewVoucherReader previewVouchers;
+    @Autowired com.taca.checkout.recovery.RecoveryMetrics recoveryMetrics;
+    @Autowired io.micrometer.core.instrument.MeterRegistry meters;
     @MockitoBean VoucherCartClient voucherCart;
+
+    @Test void recoveryMetricsRefreshAndScrapeRequiresInternalToken() throws Exception {
+        recoveryMetrics.refresh();
+        assertTrue(meters.get("checkout.recovery.last.refresh.seconds").gauge().value()>0);
+        http.perform(get("/actuator/prometheus")).andExpect(status().isUnauthorized());
+        http.perform(get("/actuator/prometheus").header("X-Internal-Service-Token","test-internal"))
+                .andExpect(status().isOk());
+    }
 
     private void group(UUID id, UUID buyer) {
         jdbc.update("INSERT INTO checkout_groups (id,buyer_user_id,cart_id,idempotency_key,request_hash,payment_method,status,voucher_ids,grand_total,created_at,updated_at) VALUES (?,?,?,? ,?,'COD','PENDING','[]',0,NOW(6),NOW(6))",
@@ -102,6 +112,31 @@ class FoundationIntegrationIT {
         redemptions.release(winning,List.of(id));
         redemptions.release(winning,List.of(id));
         assertEquals(0,jdbc.queryForObject("SELECT used_count FROM vouchers WHERE id=?",Integer.class,UuidBinary.encode(id)));
+    }
+
+    @Test void voucherContentionNeverExceedsLimit() throws Exception {
+        UUID voucher=UuidV7.generate();
+        voucher(voucher,5);
+        var buyers=new java.util.ArrayList<UUID>();
+        var groups=new java.util.ArrayList<UUID>();
+        for (int i=0;i<32;i++) {
+            UUID buyer=UuidV7.generate(), group=UuidV7.generate();
+            buyers.add(buyer); groups.add(group); group(group,buyer);
+        }
+        var start=new CountDownLatch(1);
+        try (var workers=Executors.newFixedThreadPool(16)) {
+            var results=new java.util.ArrayList<Future<Boolean>>();
+            for (int i=0;i<groups.size();i++) {
+                UUID group=groups.get(i), buyer=buyers.get(i);
+                results.add(workers.submit(()->attemptHold(start,group,buyer,voucher)));
+            }
+            start.countDown();
+            int won=0;
+            for (var result:results) if (result.get()) won++;
+            assertEquals(5,won);
+        }
+        assertEquals(5,jdbc.queryForObject("SELECT used_count FROM vouchers WHERE id=?",Integer.class,UuidBinary.encode(voucher)));
+        assertEquals(5,jdbc.queryForObject("SELECT COUNT(*) FROM voucher_redemptions WHERE voucher_id=? AND status='HELD'",Integer.class,UuidBinary.encode(voucher)));
     }
     private boolean attemptHold(CountDownLatch start, UUID group, UUID buyer, UUID id) throws Exception {
         start.await();

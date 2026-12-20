@@ -3,6 +3,8 @@ package com.taca.checkout.integration;
 import com.taca.checkout.platform.CheckoutException;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.Semaphore;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Component;
@@ -10,15 +12,23 @@ import org.springframework.stereotype.Component;
 @Component
 public class CatalogClient {
     private final UpstreamHttp http;
+    private final Semaphore permits;
+    @Autowired
     public CatalogClient(@Value("${checkout.upstream.catalog.url:http://localhost:3000}") String url,
-                         @Value("${checkout.upstream.catalog.token:}") String token) { http=new UpstreamHttp(url,token,true); }
+                         @Value("${checkout.upstream.catalog.token:}") String token,
+                         @Value("${checkout.upstream.catalog.max-concurrency:16}") int concurrency) {
+        if (concurrency < 1 || concurrency > 256) throw new IllegalArgumentException("Invalid Catalog concurrency");
+        http=new UpstreamHttp(url,token,true); permits=new Semaphore(concurrency);
+    }
+    public CatalogClient(String url,String token) { this(url,token,16); }
     public Product product(String productId,String skuId,String expectedShop,String requestId,String traceparent) {
         Map<String,Object> data;
+        if (!permits.tryAcquire()) throw unavailable();
         try { data=http.get("/api/v1/products/"+productId,requestId,traceparent); }
         catch (UpstreamHttp.UpstreamFailure e) {
             if (e.status()==404) throw new CheckoutException("CHECKOUT_PRODUCT_UNAVAILABLE",HttpStatus.CONFLICT,"Product unavailable");
             throw unavailable();
-        }
+        } finally { permits.release(); }
         if (!productId.equals(data.get("product_id")) || !"ACTIVE".equals(data.get("status"))
                 || !(data.get("shop") instanceof Map<?,?> shop) || !expectedShop.equals(shop.get("shop_id")))
             throw new CheckoutException("CHECKOUT_PRODUCT_UNAVAILABLE",HttpStatus.CONFLICT,"Product unavailable");

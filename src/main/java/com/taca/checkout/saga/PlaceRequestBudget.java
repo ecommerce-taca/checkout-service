@@ -6,6 +6,7 @@ import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Component;
 import org.springframework.beans.factory.DisposableBean;
 import com.taca.checkout.platform.CheckoutException;
+import org.slf4j.MDC;
 
 /** Bounds HTTP wait time while the idempotent saga continues or is recovered. */
 @Component
@@ -19,7 +20,16 @@ public class PlaceRequestBudget implements DisposableBean {
     }
     public <T> T run(Callable<T> task) {
         Future<T> future;
-        try { future=executor.submit(task); }
+        var context=MDC.getCopyOfContextMap();
+        try { future=executor.submit(()->{
+            var previous=MDC.getCopyOfContextMap();
+            try {
+                if (context==null) MDC.clear(); else MDC.setContextMap(context);
+                return task.call();
+            } finally {
+                if (previous==null) MDC.clear(); else MDC.setContextMap(previous);
+            }
+        }); }
         catch(RejectedExecutionException e) {
             throw new CheckoutException("CHECKOUT_DEPENDENCY_UNAVAILABLE",HttpStatus.SERVICE_UNAVAILABLE,"Checkout busy");
         }

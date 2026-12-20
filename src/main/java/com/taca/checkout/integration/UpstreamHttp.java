@@ -39,11 +39,19 @@ public final class UpstreamHttp {
     private Object call(String method,String path,Object body,String key,String requestId,String traceparent) {
         if (token.isBlank() && !(publicGet && method.equals("GET"))) throw unavailable();
         try {
-            RestClient.RequestBodySpec request=http.method(org.springframework.http.HttpMethod.valueOf(method))
+            long remaining=DependencyBudget.remainingMillis();
+            RestClient client=http;
+            if (remaining<6000) {
+                SimpleClientHttpRequestFactory factory=new SimpleClientHttpRequestFactory();
+                factory.setConnectTimeout(Duration.ofMillis(Math.min(2000,remaining/2)));
+                factory.setReadTimeout(Duration.ofMillis(Math.min(4000,remaining-remaining/2)));
+                client=RestClient.builder().requestFactory(factory).build();
+            }
+            RestClient.RequestBodySpec request=client.method(org.springframework.http.HttpMethod.valueOf(method))
                     .uri(URI.create(baseUrl+path));
             if (!token.isBlank()) request.header("X-Internal-Service-Token",token);
-            if (requestId!=null && !requestId.isBlank()) request.header("X-Request-ID",requestId);
-            if (traceparent!=null && !traceparent.isBlank()) request.header("traceparent",traceparent);
+            if (requestId!=null && requestId.matches("[A-Za-z0-9._:-]{1,64}")) request.header("X-Request-ID",requestId);
+            if (com.taca.checkout.platform.RequestContextFilter.validTrace(traceparent)) request.header("traceparent",traceparent);
             if (key!=null) request.header("Idempotency-Key",key);
             if (body!=null) request.body(body);
             Map<?,?> envelope=request.retrieve().body(Map.class);

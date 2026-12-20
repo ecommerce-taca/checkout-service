@@ -43,6 +43,12 @@ public class CheckoutPreviewService {
     }
 
     private Prepared prepare(UUID buyer,Request input,String request,String trace) {
+        try (var budget=DependencyBudget.start(java.time.Duration.ofMillis(4500))) {
+            return prepareWithinBudget(buyer,input,request,trace);
+        }
+    }
+
+    private Prepared prepareWithinBudget(UUID buyer,Request input,String request,String trace) {
         validate(input);
         var cart=carts.read(buyer,String.join(",",input.selectedItemIds()),request,trace);
         if (cart.items().isEmpty()) throw new CheckoutException("CHECKOUT_CART_EMPTY",HttpStatus.CONFLICT,"Cart empty");

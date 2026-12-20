@@ -15,7 +15,7 @@ spring:
   task:
     scheduling:
       pool:
-        size: 2
+        size: 4
 server:
   port: ${PORT:8080}
 checkout:
@@ -32,6 +32,7 @@ checkout:
     catalog:
       url: ${CHECKOUT_CATALOG_BASE_URL:http://localhost:3000}
       token: ${CHECKOUT_CATALOG_INTERNAL_TOKEN:}
+      max-concurrency: ${CHECKOUT_CATALOG_MAX_CONCURRENCY:16}
     auth:
       url: ${CHECKOUT_AUTH_BASE_URL:http://localhost:8081}
       token: ${CHECKOUT_AUTH_INTERNAL_TOKEN:}
@@ -52,7 +53,7 @@ management:
   endpoints:
     web:
       exposure:
-        include: health,info,metrics
+        include: health,info,metrics,prometheus
 logging:
   structured:
     format:
