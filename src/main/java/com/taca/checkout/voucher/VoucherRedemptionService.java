@@ -32,6 +32,10 @@ public final class VoucherRedemptionService {
     }
 
     public void hold(UUID groupId, UUID buyerId, Map<UUID, Long> discounts) {
+        hold(groupId,buyerId,discounts,Map.of());
+    }
+
+    public void hold(UUID groupId, UUID buyerId, Map<UUID, Long> discounts, Map<UUID,Long> versions) {
         if (groupId == null || buyerId == null || discounts == null) throw new IllegalArgumentException("Missing hold input");
         List<UUID> ids = sorted(discounts.keySet());
         transactions.executeWithoutResult(tx -> {
@@ -43,12 +47,14 @@ public final class VoucherRedemptionService {
                 Long amount = discounts.get(id);
                 if (amount == null || amount < 0) throw invalid();
                 byte[] key = UuidBinary.encode(id);
-                List<VoucherRow> rows = jdbc.query("SELECT code,scope,status,starts_at,expires_at,used_count,usage_limit FROM vouchers WHERE id=? FOR UPDATE",
+                List<VoucherRow> rows = jdbc.query("SELECT code,scope,status,starts_at,expires_at,used_count,usage_limit,version FROM vouchers WHERE id=? FOR UPDATE",
                         (rs,n)->new VoucherRow(rs.getString(1),rs.getString(2),rs.getString(3),
                                 rs.getTimestamp(4).toInstant(),rs.getTimestamp(5).toInstant(),rs.getInt(6),
-                                (Integer)rs.getObject(7)), key);
+                                (Integer)rs.getObject(7),rs.getLong(8)), key);
                 if (rows.size()!=1) throw invalid();
                 VoucherRow voucher=rows.getFirst();
+                if (versions.containsKey(id) && versions.get(id)!=voucher.version)
+                    throw new CheckoutException("CHECKOUT_PRICE_CHANGED",HttpStatus.CONFLICT,"Voucher changed");
                 Integer prior = jdbc.queryForObject("SELECT COUNT(*) FROM voucher_redemptions WHERE voucher_id=? AND checkout_group_id=?",
                         Integer.class,key,group);
                 if (prior != null && prior > 0) {
@@ -93,9 +99,8 @@ public final class VoucherRedemptionService {
                 if (!state.equals("HELD") && !(target.equals("RELEASED") && state.equals("REDEEMED"))) throw invalid();
                 if (target.equals("REDEEMED")) {
                     UUID order=orders.get(id);
-                    if (order==null) throw invalid();
                     jdbc.update("UPDATE voucher_redemptions SET status='REDEEMED',order_id=?,redeemed_at=? WHERE voucher_id=? AND checkout_group_id=? AND status='HELD'",
-                            UuidBinary.encode(order),Timestamp.from(clock.instant()),key,group);
+                            order==null?null:UuidBinary.encode(order),Timestamp.from(clock.instant()),key,group);
                 } else {
                     jdbc.update("UPDATE voucher_redemptions SET status='RELEASED',released_at=? WHERE voucher_id=? AND checkout_group_id=? AND status IN ('HELD','REDEEMED')",
                             Timestamp.from(clock.instant()),key,group);
@@ -114,5 +119,5 @@ public final class VoucherRedemptionService {
     }
     private static CheckoutException limit() { return new CheckoutException("CHECKOUT_VOUCHER_LIMIT_REACHED",HttpStatus.CONFLICT,"Voucher limit reached"); }
     private static CheckoutException invalid() { return new CheckoutException("CHECKOUT_VOUCHER_INVALID",HttpStatus.BAD_REQUEST,"Invalid voucher use"); }
-    private record VoucherRow(String code,String scope,String status,Instant starts,Instant expires,int used,Integer limit) {}
+    private record VoucherRow(String code,String scope,String status,Instant starts,Instant expires,int used,Integer limit,long version) {}
 }

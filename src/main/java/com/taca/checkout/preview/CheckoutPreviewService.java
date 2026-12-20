@@ -123,7 +123,7 @@ public class CheckoutPreviewService {
         List<Map<String,Object>> boundVouchers=new ArrayList<>();
         for (var entry:voucherResult.entries()) {
             var v=entry.voucher();
-            boundVouchers.add(map("id",v.voucherId(),"scope",v.scope().name(),"shop_id",v.shopId(),"type",v.type().name(),
+            boundVouchers.add(map("id",v.voucherId(),"code",entry.code(),"scope",v.scope().name(),"shop_id",v.shopId(),"type",v.type().name(),
                     "value",v.value(),"min_order",v.minOrder(),"max",v.maxDiscount(),"version",entry.version()));
         }
         snapshot.put("vouchers",boundVouchers);

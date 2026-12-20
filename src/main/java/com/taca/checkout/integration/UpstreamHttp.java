@@ -51,8 +51,8 @@ public final class UpstreamHttp {
             return envelope.get("data");
         } catch (RestClientResponseException e) {
             int status=e.getStatusCode().value();
-            if (status==404 || status==409) {
-                String code=status==404?"UPSTREAM_NOT_FOUND":"UPSTREAM_CONFLICT";
+            if (status==400 || status==404 || status==409) {
+                String code=status==400?"UPSTREAM_INVALID_INPUT":status==404?"UPSTREAM_NOT_FOUND":"UPSTREAM_CONFLICT";
                 try {
                     var value=JSON.readTree(e.getResponseBodyAsString()).path("error").path("code");
                     if (value.isString() && value.asString().matches("[A-Z][A-Z0-9_]{0,79}")) code=value.asString();
