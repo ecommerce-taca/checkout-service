@@ -12,9 +12,27 @@ spring:
 server:
   port: ${PORT:8080}
 checkout:
-  cart:
-    base-url: ${CHECKOUT_CART_BASE_URL:http://localhost:8082}
-    internal-token: ${CHECKOUT_CART_INTERNAL_TOKEN:}
+  environment: ${APP_ENV:local}
+  upstream:
+    cart:
+      url: ${CHECKOUT_CART_BASE_URL:http://localhost:8082}
+      token: ${CHECKOUT_CART_INTERNAL_TOKEN:}
+    catalog:
+      url: ${CHECKOUT_CATALOG_BASE_URL:http://localhost:3000}
+      token: ${CHECKOUT_CATALOG_INTERNAL_TOKEN:}
+    auth:
+      url: ${CHECKOUT_AUTH_BASE_URL:http://localhost:8081}
+      token: ${CHECKOUT_AUTH_INTERNAL_TOKEN:}
+    inventory:
+      url: ${CHECKOUT_INVENTORY_BASE_URL:http://localhost:8083}
+      token: ${CHECKOUT_INVENTORY_INTERNAL_TOKEN:}
+    shipment:
+      url: ${CHECKOUT_SHIPMENT_BASE_URL:http://localhost:8084}
+      token: ${CHECKOUT_SHIPMENT_INTERNAL_TOKEN:}
+      carrier: ${CHECKOUT_SHIPPING_CARRIER:GHN}
+    order:
+      url: ${CHECKOUT_ORDER_BASE_URL:http://localhost:8085}
+      token: ${CHECKOUT_ORDER_INTERNAL_TOKEN:}
   security:
     internal-token: ${CHECKOUT_INTERNAL_TOKEN:}
     gateway-token: ${CHECKOUT_GATEWAY_TOKEN:}
