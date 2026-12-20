@@ -30,8 +30,10 @@ public class CatalogClient {
             if (!(candidate instanceof Map<?,?> sku) || !skuId.equals(sku.get("sku_id"))) continue;
             if (!(sku.get("price") instanceof Map<?,?> price) || !"VND".equals(price.get("currency"))) throw unavailable();
             Long amount=longValue(price.get("sale_price"));
-            if (amount==null || amount<=0) throw unavailable();
-            return new Product(productId,skuId,expectedShop,name,title,String.valueOf(sku.get("seller_sku")),amount,tax,
+            if (amount==null) throw unavailable();
+            if (amount<=0) throw new CheckoutException("CHECKOUT_PRODUCT_UNAVAILABLE",HttpStatus.CONFLICT,"SKU price unavailable");
+            String sellerSku=sku.get("seller_sku") instanceof String value?value:null;
+            return new Product(productId,skuId,expectedShop,name,title,sellerSku,amount,tax,
                     variantLabel(data.get("attributes"),sku.get("attributes")));
         }
         throw new CheckoutException("CHECKOUT_PRODUCT_UNAVAILABLE",HttpStatus.CONFLICT,"SKU unavailable");

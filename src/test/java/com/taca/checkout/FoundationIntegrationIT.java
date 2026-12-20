@@ -5,6 +5,8 @@ import com.taca.checkout.platform.UuidBinary;
 import com.taca.checkout.platform.UuidV7;
 import com.taca.checkout.voucher.VoucherRedemptionService;
 import com.taca.checkout.voucher.VoucherCartClient;
+import com.taca.checkout.voucher.PreviewVoucherReader;
+import com.taca.checkout.platform.CheckoutException;
 import java.sql.Timestamp;
 import java.time.Instant;
 import java.util.Map;
@@ -54,6 +56,7 @@ class FoundationIntegrationIT {
     @Autowired TransactionTemplate transactions;
     @Autowired MockMvc http;
     @Autowired VoucherRedemptionService redemptions;
+    @Autowired PreviewVoucherReader previewVouchers;
     @MockitoBean VoucherCartClient voucherCart;
 
     private void group(UUID id, UUID buyer) {
@@ -63,6 +66,22 @@ class FoundationIntegrationIT {
     private void voucher(UUID id, int limit) {
         jdbc.update("INSERT INTO vouchers (id,code,scope,shop_id,discount_type,value,min_order,usage_limit,used_count,starts_at,expires_at,status,created_by,version,created_at,updated_at) VALUES (?,?,'PLATFORM',NULL,'FIXED',100,0,?,0,DATE_SUB(NOW(6),INTERVAL 1 DAY),DATE_ADD(NOW(6),INTERVAL 1 DAY),'ACTIVE',?,1,NOW(6),NOW(6))",
                 UuidBinary.encode(id),"V"+id.toString().replace("-", "").substring(0,20),limit,UuidBinary.encode(UuidV7.generate()));
+    }
+
+    @Test void previewVoucherReadsWithoutHoldingAndChecksSlots() {
+        UUID buyer=UuidV7.generate(), first=UuidV7.generate(), second=UuidV7.generate(), exhausted=UuidV7.generate();
+        voucher(first,2); voucher(second,2); voucher(exhausted,0);
+        var result=previewVouchers.read(buyer,List.of(first.toString()));
+        assertEquals(1,result.entries().size());
+        var unavailable=previewVouchers.read(buyer,List.of(exhausted.toString()));
+        assertEquals(1,unavailable.warnings().size());
+        assertEquals("VOUCHER_NOT_APPLICABLE",unavailable.warnings().getFirst().get("code"));
+        assertEquals("CHECKOUT_VOUCHER_SLOT_CONFLICT",assertThrows(CheckoutException.class,
+                ()->previewVouchers.read(buyer,List.of(first.toString(),second.toString()))).code());
+        assertEquals("CHECKOUT_VOUCHER_INVALID",assertThrows(CheckoutException.class,
+                ()->previewVouchers.read(buyer,List.of(UuidV7.generate().toString()))).code());
+        assertEquals(0,jdbc.queryForObject("SELECT used_count FROM vouchers WHERE id=?",Integer.class,UuidBinary.encode(first)));
+        assertEquals(0,jdbc.queryForObject("SELECT COUNT(*) FROM voucher_redemptions WHERE voucher_id=?",Integer.class,UuidBinary.encode(first)));
     }
 
     @Test void voucherLastSlotConcurrentHoldAndRelease() throws Exception {

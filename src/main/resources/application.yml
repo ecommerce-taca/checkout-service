@@ -13,6 +13,11 @@ server:
   port: ${PORT:8080}
 checkout:
   environment: ${APP_ENV:local}
+  quote:
+    key-id: ${CHECKOUT_QUOTE_KEY_ID:v1}
+    key-base64: ${CHECKOUT_QUOTE_KEY_BASE64:}
+    previous-key-id: ${CHECKOUT_QUOTE_PREVIOUS_KEY_ID:}
+    previous-key-base64: ${CHECKOUT_QUOTE_PREVIOUS_KEY_BASE64:}
   upstream:
     cart:
       url: ${CHECKOUT_CART_BASE_URL:http://localhost:8082}

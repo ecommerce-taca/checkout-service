@@ -95,7 +95,7 @@ class CheckoutIntegrationsContractTest {
         assertEquals("/internal/inventory/reservations/reservation/release",path);
     }
     @Test void shipmentRequiresFeeAndFullItems() {
-        data("{\"fee\":20000,\"currency\":\"VND\",\"carrier\":\"MOCK\"}");
+        data("{\"fee\":20000,\"currency\":\"VND\",\"carrier\":\"MOCK\",\"quote_expires_at\":\"2099-01-01T00:00:00Z\"}");
         ShipmentClient client=new ShipmentClient(base(),"ship-secret","MOCK","test");
         long fee=client.quote("shop",Map.of("line1","from"),Map.of("line1","to"),
                 List.of(Map.of("sku_id","sku","product_id","product","title","Item","quantity",2)),"r",null);
