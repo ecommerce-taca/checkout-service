@@ -27,7 +27,8 @@ public class CheckoutSagaStore {
                 (r,n)->new Existing(UuidBinary.decode(r.getBytes(1)),r.getString(2),r.getString(3),r.getString(4),r.getString(5)),
                 UuidBinary.encode(buyer),key).stream().findFirst();
     }
-    public void begin(UUID group,UUID buyer,String key,String hash,String cart,String method,Instant deadline,CheckoutPlan plan) {
+    public void begin(UUID group,UUID buyer,String key,String hash,String cart,String method,Instant deadline,CheckoutPlan plan,
+                      Map<String,Object> snapshot) {
         tx.executeWithoutResult(s->{
             Instant now=Instant.now();
             var ids=plan.discounts().keySet().stream().map(UUID::toString).sorted().toList();
@@ -38,7 +39,8 @@ public class CheckoutSagaStore {
             db.update("INSERT INTO idempotency_keys (`key`,user_id,operation,request_hash,status,expires_at) VALUES (?,?,'PLACE_CHECKOUT',?,'PROCESSING',?)",
                     key,bin(buyer),hash,Timestamp.from(now.plusSeconds(86400)));
             vouchers.hold(group,buyer,plan.discounts(),plan.versions());
-            var planned=CheckoutPlan.map("root",plan.root(),"orders",plan.children().stream().map(CheckoutPlan.Child::order).toList(),
+            db.update("UPDATE checkout_groups SET recovery_until=DATE_ADD(NOW(6),INTERVAL 60 SECOND) WHERE id=?",bin(group));
+            var planned=CheckoutPlan.map("plan",plan,"snapshot",snapshot,"buyer",buyer.toString(),
                     "reservation_expires_at",deadline.toString());
             db.update("INSERT INTO checkout_saga_steps (checkout_group_id,step_key,idempotency_key,state,payload,updated_at) VALUES (?,'prepare-order',?,'DONE',?,NOW(6))",
                     bin(group),group.toString(),write(planned));
@@ -63,9 +65,13 @@ public class CheckoutSagaStore {
         });
     }
     public void releaseIntent(UUID group,String reservation) {
-        db.update("INSERT INTO checkout_saga_steps (checkout_group_id,step_key,idempotency_key,state,payload,updated_at) VALUES (?,?,?,'PENDING',?,NOW(6))",
+        db.update("INSERT INTO checkout_saga_steps (checkout_group_id,step_key,idempotency_key,state,payload,updated_at) VALUES (?,?,?,'PENDING',?,NOW(6)) ON DUPLICATE KEY UPDATE step_key=step_key",
                 bin(group),"release-"+reservation,"release-"+reservation,
                 write(CheckoutPlan.map("reservation_id",reservation,"reason","CHECKOUT_FAILED")));
+    }
+    public void extendRequestLease(UUID group) {
+        if (db.update("UPDATE checkout_groups SET recovery_until=DATE_ADD(NOW(6),INTERVAL 60 SECOND) WHERE id=? AND recovery_owner IS NULL AND status='PENDING'",bin(group))!=1)
+            throw CheckoutPlaceService.progress();
     }
     public void uncertain(UUID group) {
         db.update("UPDATE checkout_groups SET status='RECONCILING',updated_at=NOW(6) WHERE id=? AND status='PENDING'",bin(group));
@@ -75,15 +81,41 @@ public class CheckoutSagaStore {
     }
     public void failed(UUID group,List<UUID> voucherIds,String code) {
         tx.executeWithoutResult(s->{
+            String state=db.queryForObject("SELECT status FROM checkout_groups WHERE id=? FOR UPDATE",String.class,bin(group));
+            if ("FAILED".equals(state)) return;
+            if ("ORDERS_CREATED".equals(state)) throw new IllegalStateException("Orders already created");
             vouchers.release(group,voucherIds);
+            voucherEvents(group,false);
             db.update("UPDATE checkout_groups SET status='FAILED',failure_reason=?,updated_at=NOW(6) WHERE id=?",code,bin(group));
             db.update("UPDATE idempotency_keys i JOIN checkout_groups g ON i.user_id=g.buyer_user_id AND i.`key`=g.idempotency_key SET i.status='FAILED' WHERE g.id=? AND i.operation='PLACE_CHECKOUT'",bin(group));
         });
+    }
+    private void voucherEvents(UUID group,boolean redeemed) {
+        String status=redeemed?"REDEEMED":"RELEASED";
+        db.query("SELECT r.voucher_id,r.order_id,r.user_id,r.scope,r.code_snapshot,r.discount_amount,v.shop_id FROM voucher_redemptions r JOIN vouchers v ON v.id=r.voucher_id WHERE r.checkout_group_id=? AND r.status=?",
+                rs->{
+                    UUID voucher=UuidBinary.decode(rs.getBytes(1));
+                    byte[] order=rs.getBytes(2), shop=rs.getBytes(7);
+                    var payload=CheckoutPlan.map("voucher_id",voucher.toString(),"code",rs.getString(5),"scope",rs.getString(4),
+                            "checkout_group_id",group.toString(),"order_id",order==null?null:UuidBinary.decode(order).toString(),
+                            "buyer",Map.of("user_id",UuidBinary.decode(rs.getBytes(3)).toString()));
+                    if(redeemed) {
+                        payload.put("shop_id",shop==null?null:UuidBinary.decode(shop).toString());
+                        payload.put("discount_amount",rs.getLong(6)); payload.put("redeemed_at",Instant.now().toString());
+                    } else {
+                        payload.put("reason","CHECKOUT_FAILED"); payload.put("released_at",Instant.now().toString());
+                    }
+                    db.update("INSERT INTO outbox_events (event_id,aggregate_type,aggregate_id,event_type,schema_version,payload,occurred_at) VALUES (?,'VOUCHER',?,?,1,?,NOW(6))",
+                            bin(UuidV7.generate()),bin(voucher),redeemed?"voucher.redeemed":"voucher.released",write(payload));
+                },bin(group),status);
     }
     @SuppressWarnings("unchecked")
     public void complete(UUID group,UUID buyer,CheckoutPlan plan,Map<String,Object> snapshot,
                          Map<String,String> reservations,Map<String,Object> response) {
         tx.executeWithoutResult(s->{
+            String state=db.queryForObject("SELECT status FROM checkout_groups WHERE id=? FOR UPDATE",String.class,bin(group));
+            if ("ORDERS_CREATED".equals(state)) return;
+            if ("FAILED".equals(state)) throw new IllegalStateException("Checkout already failed");
             Map<UUID,UUID> voucherOrders=new HashMap<>();
             Map<String,Map<String,Object>> cartItems=new HashMap<>();
             for (var item:(List<Map<String,Object>>)snapshot.get("items")) cartItems.put((String)item.get("item_id"),item);
@@ -112,6 +144,7 @@ public class CheckoutSagaStore {
                 }
             }
             vouchers.redeem(group,voucherOrders);
+            voucherEvents(group,true);
             var items=(List<Map<String,Object>>)snapshot.get("items");
             Map<String,Object> revisions=new LinkedHashMap<>();
             for(var item:items) revisions.put((String)item.get("item_id"),item.get("revision"));

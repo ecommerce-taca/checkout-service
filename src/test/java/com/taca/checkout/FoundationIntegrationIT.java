@@ -41,7 +41,8 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 
 @Testcontainers
 @AutoConfigureMockMvc
-@SpringBootTest(properties = {"checkout.security.internal-token=test-internal", "checkout.security.gateway-token=test-gateway"})
+@SpringBootTest(properties = {"checkout.security.internal-token=test-internal", "checkout.security.gateway-token=test-gateway",
+        "checkout.recovery.enabled=false", "checkout.outbox.enabled=false"})
 class FoundationIntegrationIT {
     @Container static final MySQLContainer MYSQL = new MySQLContainer("mysql:8.4");
     @Container static final KafkaContainer KAFKA = new KafkaContainer(DockerImageName.parse("apache/kafka:3.9.1"));
