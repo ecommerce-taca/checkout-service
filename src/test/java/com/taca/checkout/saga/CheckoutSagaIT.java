@@ -8,6 +8,7 @@ import com.taca.checkout.integration.*;
 import com.taca.checkout.platform.*;
 import com.taca.checkout.preview.CheckoutPreviewService;
 import com.taca.checkout.recovery.*;
+import com.taca.checkout.voucher.*;
 import io.micrometer.core.instrument.MeterRegistry;
 import org.springframework.kafka.core.KafkaTemplate;
 import org.springframework.test.util.ReflectionTestUtils;
@@ -44,6 +45,7 @@ class CheckoutSagaIT {
     @Autowired CheckoutSagaStore store;
     @Autowired TransactionTemplate tx;
     @Autowired MeterRegistry metrics;
+    @Autowired VoucherRecalculateService recalculate;
     @Autowired KafkaTemplate<String,String> kafka;
     @MockitoBean CheckoutPreviewService preview;
     @MockitoBean InventoryClient inventory;
@@ -199,6 +201,76 @@ class CheckoutSagaIT {
         assertEquals("VNPAY_QR",((Map<?,?>)data.get("payment_next_action")).get("type"));
         request.setAttribute(ActorContext.ATTRIBUTE,new ActorContext(id(),null,null,null));
         assertEquals("CHECKOUT_GROUP_NOT_FOUND",assertThrows(CheckoutException.class,()->controller.status(group,request)).code());
+    }
+    record RecalcFixture(UUID group,UUID a,UUID b,UUID shopVoucher) {}
+    private RecalcFixture golden(long min) { return golden(min,"COD"); }
+    @SuppressWarnings("unchecked")
+    private RecalcFixture golden(long min,String method) {
+        UUID shopVoucher=id();
+        db.update("INSERT INTO vouchers (id,code,scope,shop_id,discount_type,value,min_order,starts_at,expires_at,status,created_by,version,created_at,updated_at) VALUES (?,?,'SHOP',?,'FIXED',300000,0,DATE_SUB(NOW(6),INTERVAL 1 DAY),DATE_ADD(NOW(6),INTERVAL 1 DAY),'ACTIVE',?,1,NOW(6),NOW(6))",
+                UuidBinary.encode(shopVoucher),"S"+shopVoucher.toString().replace("-","").substring(0,20),UuidBinary.encode(shopA),UuidBinary.encode(buyer));
+        db.update("UPDATE vouchers SET value=200000,min_order=? WHERE id=?",min,UuidBinary.encode(voucher));
+        db.update("UPDATE vouchers SET value=60000 WHERE id=?",UuidBinary.encode(freeshop));
+        var first=item("i1",shopA,500000);
+        var second=item("i3",shopA,300000); second.put("tax_bps",500);
+        snapshot.put("items",List.of(first,second,item("i2",shopB,400000)));
+        snapshot.put("shops",List.of(m("shop_id",shopA.toString(),"fee",30000,"cod_enabled",true),
+                m("shop_id",shopB.toString(),"fee",30000,"cod_enabled",true)));
+        var platform=voucher(voucher,"PLATFORM","FIXED",200000); platform.put("min_order",min);
+        snapshot.put("vouchers",List.of(platform,voucher(freeshop,"FREESHIP","FREESHIP",60000),
+                m("id",shopVoucher.toString(),"code","SHOP","scope","SHOP","shop_id",shopA.toString(),
+                        "type","FIXED","value",300000,"min_order",0,"max",null,"version",1)));
+        var result=service.place(buyer,"golden",input,method,"token","req",null);
+        UUID group=UUID.fromString((String)result.get("checkout_group_id"));
+        var rows=(List<Map<String,Object>>)result.get("orders");
+        UUID a=null,b=null;
+        for(var row:rows) {
+            if(shopA.toString().equals(row.get("shop_id"))) a=UUID.fromString((String)row.get("order_id"));
+            else b=UUID.fromString((String)row.get("order_id"));
+        }
+        return new RecalcFixture(group,a,b,shopVoucher);
+    }
+    @SuppressWarnings("unchecked")
+    @Test void recalculateGoldenAbsorptionReplayAndOutOfOrder() {
+        var f=golden(900000);
+        var body=new VoucherRecalculateController.Body(List.of(f.b()),List.of(new VoucherRecalculateController.Remaining(f.a(),false)));
+        var result=recalculate.recalculate(f.group(),"cancel-b",body);
+        var orders=(List<Map<String,Object>>)result.get("orders");
+        assertEquals(1,orders.size());
+        var order=orders.getFirst();
+        assertEquals(111111L,order.get("absorbed_amount"));
+        assertEquals(388889L,((Map<?,?>)order.get("amounts")).get("grand_total"));
+        assertEquals(2,((List<?>)order.get("items")).size());
+        long tax=((List<Map<String,Object>>)order.get("items")).stream().mapToLong(i->((Number)i.get("tax_amount")).longValue()).sum();
+        assertEquals(((Number)((Map<?,?>)order.get("amounts")).get("tax")).longValue(),tax);
+        var json=new tools.jackson.databind.ObjectMapper();
+        assertEquals(json.readTree(json.writeValueAsString(result)),json.readTree(json.writeValueAsString(recalculate.recalculate(f.group(),"cancel-b",body))));
+        var conflict=new VoucherRecalculateController.Body(List.of(f.a()),List.of(new VoucherRecalculateController.Remaining(f.b(),true)));
+        assertEquals("CHECKOUT_IDEMPOTENCY_CONFLICT",assertThrows(CheckoutException.class,()->recalculate.recalculate(f.group(),"cancel-b",conflict)).code());
+        var all=new VoucherRecalculateController.Body(List.of(f.a()),List.of(new VoucherRecalculateController.Remaining(f.b(),true)));
+        var finalResult=recalculate.recalculate(f.group(),"cancel-a",all);
+        assertEquals(List.of(),finalResult.get("orders"));
+        assertEquals(0,db.queryForObject("SELECT SUM(used_count) FROM vouchers WHERE id IN (?,?,?)",Integer.class,
+                UuidBinary.encode(voucher),UuidBinary.encode(freeshop),UuidBinary.encode(f.shopVoucher())));
+        var stale=recalculate.recalculate(f.group(),"old-new-key",body);
+        assertEquals(List.of(),stale.get("orders"));
+    }
+    @Test void capturedVnpayUsesOriginalSnapshotAfterVoucherEdit() {
+        var f=golden(900000,"VNPAY");
+        db.update("UPDATE vouchers SET min_order=0,version=version+1 WHERE id=?",UuidBinary.encode(voucher));
+        var result=recalculate.recalculate(f.group(),"cancel-vnpay",new VoucherRecalculateController.Body(List.of(f.b()),
+                List.of(new VoucherRecalculateController.Remaining(f.a(),true))));
+        var order=(Map<?,?>)((List<?>)result.get("orders")).getFirst();
+        assertEquals(111111L,order.get("absorbed_amount"));
+        assertEquals(388889L,((Map<?,?>)order.get("amounts")).get("grand_total"));
+    }
+    @Test void remainingEligibleAndShopVoucherReleased() {
+        var f=golden(0);
+        var result=recalculate.recalculate(f.group(),"cancel-a",new VoucherRecalculateController.Body(List.of(f.a()),
+                List.of(new VoucherRecalculateController.Remaining(f.b(),true))));
+        assertEquals("RELEASED",db.queryForObject("SELECT status FROM voucher_redemptions WHERE checkout_group_id=? AND voucher_id=?",
+                String.class,UuidBinary.encode(f.group()),UuidBinary.encode(f.shopVoucher())));
+        assertEquals(0L,((Map<?,?>)((List<?>)result.get("orders")).getFirst()).get("absorbed_amount"));
     }
     @Test void abortTimeoutNeverReleasesThenAbortedCompensates() {
         doThrow(new RuntimeException("lost")).when(orders).create(anyString(),anyMap(),anyString(),isNull());

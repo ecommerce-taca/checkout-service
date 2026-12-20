@@ -139,7 +139,14 @@ class FoundationIntegrationIT {
 
     @Test void migrationHealthAndTransactionalOutbox() throws Exception {
         http.perform(get("/health/live")).andExpect(status().isOk());
-        http.perform(get("/health/ready")).andExpect(status().isOk());
+        long deadline=System.nanoTime()+java.time.Duration.ofSeconds(30).toNanos();
+        int ready;
+        do {
+            ready=http.perform(get("/health/ready")).andReturn().getResponse().getStatus();
+            if(ready==200) break;
+            Thread.sleep(500);
+        } while(System.nanoTime()<deadline);
+        assertEquals(200,ready,"MySQL and Kafka must become ready");
         UUID group = UuidV7.generate(), buyer = UuidV7.generate(), event = UuidV7.generate();
         transactions.executeWithoutResult(status -> {
             jdbc.update("INSERT INTO checkout_groups (id,buyer_user_id,cart_id,idempotency_key,request_hash,payment_method,status,voucher_ids,grand_total,created_at,updated_at) VALUES (?,?,?,?,?,'COD','PENDING','[]',0,?,?)",

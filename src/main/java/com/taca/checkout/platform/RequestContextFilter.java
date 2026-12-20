@@ -42,7 +42,7 @@ public class RequestContextFilter extends OncePerRequestFilter {
         try (MDC.MDCCloseable ignored = MDC.putCloseable("request_id", requestId)) {
             MDC.put("trace_id", traceId);
             String path = request.getRequestURI();
-            if (path.startsWith("/api/v1/internal/") && !trusted(internalToken, request.getHeader("X-Internal-Service-Token"))) {
+            if ((path.startsWith("/api/v1/internal/") || path.startsWith("/internal/")) && !trusted(internalToken, request.getHeader("X-Internal-Service-Token"))) {
                 reject(response, "CHECKOUT_UNAUTHENTICATED", traceId, 401);
                 return;
             }
