@@ -12,6 +12,26 @@ import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
 /** Opt-in test against a disposable Order database. Creates an actual order. */
 @EnabledIfEnvironmentVariable(named = "CHECKOUT_ORDER_LIVE_TEST", matches = "true")
 class OrderLiveIT {
+    @Test void concurrentCreateAndAbortFence() throws Exception {
+        OrderClient client=new OrderClient(required("CHECKOUT_ORDER_BASE_URL"),required("CHECKOUT_ORDER_INTERNAL_TOKEN"));
+        try(var pool=java.util.concurrent.Executors.newFixedThreadPool(2)) {
+            for(int n=0;n<10;n++) {
+                String group=UuidV7.generate().toString();
+                var start=new java.util.concurrent.CountDownLatch(1);
+                var create=pool.submit(()->{
+                    start.await();
+                    try { client.create(group,orderBody(group),"race-create",null); return true; }
+                    catch(UpstreamHttp.UpstreamFailure e) { assertEquals(409,e.status()); return false; }
+                });
+                var abort=pool.submit(()->{ start.await(); return client.abort(group,"race-abort",null); });
+                start.countDown();
+                boolean created=create.get();
+                String fence=(String)abort.get().get("status");
+                assertEquals(created?"CREATED":"ABORTED",fence);
+                assertEquals(created?1:0,((List<?>)client.lookup(group,"race-lookup",null).get("orders")).size());
+            }
+        }
+    }
     @Test void createReplayLookupAndFence() {
         String url = required("CHECKOUT_ORDER_BASE_URL");
         String token = required("CHECKOUT_ORDER_INTERNAL_TOKEN");

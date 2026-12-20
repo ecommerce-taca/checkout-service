@@ -51,7 +51,7 @@ public class CheckoutPlaceService {
         var plan=CheckoutPlan.from(buyer,method,prepared);
         UUID group=UuidV7.generate();
         Instant deadline=Instant.now().plusSeconds(900);
-        try { store.begin(group,buyer,key,hash,input.cartId(),method,deadline,plan); }
+        try { store.begin(group,buyer,key,hash,input.cartId(),method,deadline,plan,prepared.snapshot()); }
         catch (DuplicateKeyException e) {
             var raced=store.find(buyer,key);
             if (raced.isPresent()) return replay(raced.get(),hash);
@@ -60,6 +60,7 @@ public class CheckoutPlaceService {
         Map<String,String> reservations=new LinkedHashMap<>();
         try {
             for (var child:plan.children()) {
+                store.extendRequestLease(group);
                 String step="reserve-"+child.orderId();
                 var result=inventory.reserve(child.orderId().toString(),deadline,child.inventoryItems(),step,request,trace);
                 String reservation=UUID.fromString((String)result.get("reservation_id")).toString();
@@ -81,6 +82,7 @@ public class CheckoutPlaceService {
             store.uncertain(group); throw progress();
         } catch (RuntimeException e) { store.uncertain(group); throw progress(); }
         try {
+            store.extendRequestLease(group);
             List<Map<String,Object>> children=new ArrayList<>();
             for (var child:plan.children()) {
                 var order=new LinkedHashMap<>(child.order());
@@ -127,7 +129,7 @@ public class CheckoutPlaceService {
         }
     }
     @SuppressWarnings("unchecked")
-    static void validateOrderResult(UUID group,CheckoutPlan plan,Map<String,String> reservations,
+    public static void validateOrderResult(UUID group,CheckoutPlan plan,Map<String,String> reservations,
                                     Map<String,Object> data,String method,Instant deadline) {
         if (!group.toString().equals(data.get("checkout_group_id")) || !(data.get("orders") instanceof List<?> rows)
                 || rows.size()!=plan.children().size() || !(data.get("payment_next_action") instanceof Map<?,?> action)
@@ -160,6 +162,8 @@ public class CheckoutPlaceService {
             throw error(existing.failure(),HttpStatus.CONFLICT,"Stock unavailable");
         if ("FAILED".equals(existing.status()) && "CHECKOUT_DEPENDENCY_UNAVAILABLE".equals(existing.failure()))
             throw error(existing.failure(),HttpStatus.SERVICE_UNAVAILABLE,"Order rejected checkout");
+        if ("FAILED".equals(existing.status()) && "CHECKOUT_RESERVATION_EXPIRED".equals(existing.failure()))
+            throw error(existing.failure(),HttpStatus.CONFLICT,"Reservation expired");
         throw progress();
     }
     private static String hash(String value) {
