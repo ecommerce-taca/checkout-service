@@ -90,9 +90,10 @@ class CheckoutIntegrationsContractTest {
         response="{\"error\":{\"code\":\"INVENTORY_STOCK_INSUFFICIENT\"}}"; status=409;
         assertEquals("CHECKOUT_STOCK_UNAVAILABLE",assertThrows(CheckoutException.class,
                 ()->client.reserve("intent",Instant.now().plusSeconds(60),List.of(Map.of("sku_id","sku","quantity",2)),"key","r",null)).code());
-        status=200; data("{\"status\":\"RELEASED\"}");
+        status=200; data("{\"reservation_id\":\"reservation\",\"status\":\"RELEASED\"}");
         client.release("reservation","reason","r",null);
         assertEquals("/internal/inventory/reservations/reservation/release",path);
+        assertEquals("release-reservation",key);
     }
     @Test void shipmentRequiresFeeAndFullItems() {
         data("{\"fee\":20000,\"currency\":\"VND\",\"carrier\":\"MOCK\",\"quote_expires_at\":\"2099-01-01T00:00:00Z\"}");

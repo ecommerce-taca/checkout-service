@@ -57,7 +57,7 @@ public class InventoryClient {
             data=http.post("/internal/inventory/reservations",
                     Map.of("order_intent_id",intentId,"expires_at",expiresAt.toString(),"items",items),key,requestId,traceparent);
         } catch (UpstreamHttp.UpstreamFailure e) {
-            if (e.code().equals("INVENTORY_STOCK_INSUFFICIENT") || e.code().equals("INVENTORY_SKU_DISABLED") || e.status()==404)
+            if (e.code().equals("INVENTORY_STOCK_INSUFFICIENT") || e.code().equals("INVENTORY_SKU_DISABLED") || e.code().equals("INVENTORY_SKU_NOT_FOUND"))
                 throw new CheckoutException("CHECKOUT_STOCK_UNAVAILABLE",HttpStatus.CONFLICT,"Stock unavailable");
             if (e.code().equals("INVENTORY_IDEMPOTENCY_CONFLICT"))
                 throw new CheckoutException("CHECKOUT_IDEMPOTENCY_CONFLICT",HttpStatus.CONFLICT,"Reservation key conflict");
@@ -67,7 +67,11 @@ public class InventoryClient {
         return data;
     }
     public Map<String,Object> release(String reservationId,String reason,String requestId,String traceparent) {
-        try { return http.post("/internal/inventory/reservations/"+reservationId+"/release",Map.of("reason",reason),null,requestId,traceparent); }
+        try {
+            var result=http.post("/internal/inventory/reservations/"+reservationId+"/release",Map.of("reason",reason),"release-"+reservationId,requestId,traceparent);
+            if (!reservationId.equals(result.get("reservation_id")) || !List.of("RELEASED","EXPIRED").contains(result.get("status"))) throw unavailable();
+            return result;
+        }
         catch (UpstreamHttp.UpstreamFailure e) { throw unavailable(); }
     }
     private static CheckoutException unavailable() { return new CheckoutException("CHECKOUT_DEPENDENCY_UNAVAILABLE",HttpStatus.SERVICE_UNAVAILABLE,"Inventory unavailable"); }

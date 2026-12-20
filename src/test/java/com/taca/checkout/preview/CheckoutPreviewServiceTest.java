@@ -89,6 +89,13 @@ class CheckoutPreviewServiceTest {
         assertThrows(CheckoutException.class,()->service.verifyForPlace(buyer,input,(String)result.get("quote_token"),"req",null));
     }
 
+    @Test void placeRejectsEmptyCartBeforeOtherDependencies() {
+        when(cart.read(buyer,"i1,i2","req",null)).thenReturn(new CartClient.Cart("cart",List.of()));
+        assertEquals("CHECKOUT_CART_EMPTY",assertThrows(CheckoutException.class,
+                ()->service.verifyForPlace(buyer,input,"expired","req",null)).code());
+        verifyNoInteractions(auth,catalog,inventory,shipment,vouchers);
+    }
+
     @Test void ownershipAndDependencyErrorsStopPreview() {
         when(auth.buyerAddress(buyer,address,"req",null)).thenThrow(new CheckoutException("CHECKOUT_ADDRESS_INVALID",
                 org.springframework.http.HttpStatus.BAD_REQUEST,"Address unavailable"));

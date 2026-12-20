@@ -45,14 +45,18 @@ public class CartClient {
     }
     public Map<String,Object> checkedOut(UUID buyer,Cart cart,String groupId,String requestId,String traceparent) {
         if (cart.cartId()==null||cart.items().isEmpty()) throw new IllegalArgumentException("No selected items");
-        List<String> ids=new ArrayList<>(); Map<String,Long> revisions=new LinkedHashMap<>();
+        Map<String,Long> revisions=new LinkedHashMap<>();
         for (Item item:cart.items()) {
             if (revisions.putIfAbsent(item.itemId(),item.itemRevision())!=null) throw new IllegalArgumentException("Duplicate item ID");
-            ids.add(item.itemId());
         }
+        return checkedOut(buyer,cart.cartId(),groupId,revisions,requestId,traceparent);
+    }
+    public Map<String,Object> checkedOut(UUID buyer,String cartId,String groupId,Map<String,Long> revisions,
+                                         String requestId,String traceparent) {
+        if (cartId==null || revisions.isEmpty()) throw new IllegalArgumentException("No selected items");
         return http.post("/api/v1/internal/carts/"+buyer+"/checked-out",Map.of(
-                "cart_id",cart.cartId(),"checkout_group_id",groupId,"item_ids",ids,"expected_item_revisions",revisions),
-                null,requestId,traceparent);
+                "cart_id",cartId,"checkout_group_id",groupId,"item_ids",new ArrayList<>(revisions.keySet()),
+                "expected_item_revisions",revisions),null,requestId,traceparent);
     }
     private static String required(Map<?,?> data,String key) {
         if (!(data.get(key) instanceof String value)||value.isBlank()) throw unavailable(); return value;
