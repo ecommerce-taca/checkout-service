@@ -1,0 +1,106 @@
+package com.taca.checkout.preview;
+
+import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.ArgumentMatchers.*;
+import static org.mockito.Mockito.*;
+
+import com.taca.checkout.integration.*;
+import com.taca.checkout.platform.CheckoutException;
+import com.taca.checkout.pricing.CheckoutCalculator;
+import com.taca.checkout.voucher.PreviewVoucherReader;
+import java.nio.charset.StandardCharsets;
+import java.time.Instant;
+import java.util.*;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+
+class CheckoutPreviewServiceTest {
+    final UUID buyer=UUID.randomUUID(),address=UUID.randomUUID(),shopA=UUID.randomUUID(),shopB=UUID.randomUUID();
+    final String a=shopA.toString(),b=shopB.toString();
+    final CartClient cart=mock(CartClient.class);
+    final CatalogClient catalog=mock(CatalogClient.class);
+    final AuthUserClient auth=mock(AuthUserClient.class);
+    final InventoryClient inventory=mock(InventoryClient.class);
+    final ShipmentClient shipment=mock(ShipmentClient.class);
+    final PreviewVoucherReader vouchers=mock(PreviewVoucherReader.class);
+    final QuoteTokenService tokens=new QuoteTokenService("v1",
+            Base64.getEncoder().encodeToString("01234567890123456789012345678901".getBytes(StandardCharsets.UTF_8)),"","");
+    final CheckoutPreviewService service=new CheckoutPreviewService(cart,catalog,auth,inventory,shipment,vouchers,tokens);
+    CheckoutPreviewService.Request input;
+
+    @BeforeEach void setup() {
+        input=new CheckoutPreviewService.Request("cart",List.of("i1","i2"),address,List.of("voucher"));
+        when(cart.read(buyer,"i1,i2","req",null)).thenReturn(new CartClient.Cart("cart",List.of(
+                new CartClient.Item("i1","p1","s1",a,2,7,100000),
+                new CartClient.Item("i2","p2","s2",b,1,3,400000))));
+        when(auth.buyerAddress(buyer,address,"req",null)).thenReturn(new AuthUserClient.BuyerAddress(buyer,address,
+                "buyer@example.com",Map.of("line1","Private","province","P","ward","W")));
+        when(auth.pickup(any(),eq("req"),isNull())).thenAnswer(call->new AuthUserClient.Pickup(call.getArgument(0),true,Map.of("line1","Warehouse")));
+        when(catalog.product("p1","s1",a,"req",null)).thenReturn(new CatalogClient.Product("p1","s1",a,"A","Item A","A",100000,1000,""));
+        when(catalog.product("p2","s2",b,"req",null)).thenReturn(new CatalogClient.Product("p2","s2",b,"B","Item B","B",400000,500,""));
+        when(inventory.availability(anyList(),eq("req"),isNull())).thenReturn(List.of(
+                new InventoryClient.Availability("s1",10,"ACTIVE"),new InventoryClient.Availability("s2",10,"ACTIVE")));
+        when(shipment.quoteDetails(anyString(),anyMap(),anyMap(),anyList(),eq("req"),isNull()))
+                .thenReturn(new ShipmentClient.Quote(30000,1,3,Instant.now().plusSeconds(1800)));
+        var voucher=new CheckoutCalculator.Voucher("voucher",CheckoutCalculator.Scope.PLATFORM,null,
+                CheckoutCalculator.DiscountType.FIXED,100000,0,null);
+        when(vouchers.read(buyer,List.of("voucher"))).thenReturn(new PreviewVoucherReader.Result(
+                List.of(new PreviewVoucherReader.Entry(voucher,"SAVE",1)),List.of()));
+    }
+
+    @Test void twoShopsCalculateAndVerifyWithoutMutations() {
+        var result=service.preview(buyer,input,"req",null);
+        var summary=(Map<?,?>)result.get("summary");
+        assertEquals(600000L,summary.get("subtotal"));
+        assertEquals(60000L,summary.get("shipping_fee"));
+        assertEquals(100000L,summary.get("discount"));
+        assertEquals(560000L,summary.get("grand_total"));
+        assertEquals(2,((List<?>)result.get("shops")).size());
+        String token=(String)result.get("quote_token");
+        assertFalse(service.verifyForPlace(buyer,input,token,"req",null).blocked());
+        verify(inventory,never()).reserve(anyString(),any(),anyList(),anyString(),anyString(),nullable(String.class));
+        verify(inventory,never()).release(anyString(),anyString(),anyString(),nullable(String.class));
+        verify(cart,never()).checkedOut(any(),any(),anyString(),anyString(),nullable(String.class));
+    }
+
+    @Test void changedPriceAddressRevisionAndFeeInvalidateToken() {
+        String token=(String)service.preview(buyer,input,"req",null).get("quote_token");
+        when(catalog.product("p1","s1",a,"req",null)).thenReturn(new CatalogClient.Product("p1","s1",a,"A","Item A","A",110000,1000,""));
+        assertEquals("CHECKOUT_PRICE_CHANGED",assertThrows(CheckoutException.class,
+                ()->service.verifyForPlace(buyer,input,token,"req",null)).code());
+        var updated=service.preview(buyer,input,"req",null);
+        assertTrue(((List<?>)updated.get("warnings")).stream().anyMatch(w->"PRICE_CHANGED".equals(((Map<?,?>)w).get("code"))));
+        String changed=(String)updated.get("quote_token");
+        when(auth.buyerAddress(buyer,address,"req",null)).thenReturn(new AuthUserClient.BuyerAddress(buyer,address,"buyer@example.com",Map.of("line1","Changed")));
+        assertThrows(CheckoutException.class,()->service.verifyForPlace(buyer,input,changed,"req",null));
+        when(shipment.quoteDetails(anyString(),anyMap(),anyMap(),anyList(),eq("req"),isNull()))
+                .thenReturn(new ShipmentClient.Quote(31000,1,3,Instant.now().plusSeconds(1800)));
+        assertThrows(CheckoutException.class,()->service.verifyForPlace(buyer,input,changed,"req",null));
+        when(cart.read(buyer,"i1,i2","req",null)).thenReturn(new CartClient.Cart("cart",List.of(
+                new CartClient.Item("i1","p1","s1",a,2,8,100000),new CartClient.Item("i2","p2","s2",b,1,3,400000))));
+        assertThrows(CheckoutException.class,()->service.verifyForPlace(buyer,input,changed,"req",null));
+    }
+
+    @Test void lowStockWarnsAndCannotPlace() {
+        when(inventory.availability(anyList(),eq("req"),isNull())).thenReturn(List.of(
+                new InventoryClient.Availability("s1",1,"ACTIVE"),new InventoryClient.Availability("s2",10,"ACTIVE")));
+        var result=service.preview(buyer,input,"req",null);
+        assertTrue(((List<?>)result.get("warnings")).stream().anyMatch(w->"STOCK_LOW".equals(((Map<?,?>)w).get("code"))));
+        assertThrows(CheckoutException.class,()->service.verifyForPlace(buyer,input,(String)result.get("quote_token"),"req",null));
+    }
+
+    @Test void ownershipAndDependencyErrorsStopPreview() {
+        when(auth.buyerAddress(buyer,address,"req",null)).thenThrow(new CheckoutException("CHECKOUT_ADDRESS_INVALID",
+                org.springframework.http.HttpStatus.BAD_REQUEST,"Address unavailable"));
+        assertEquals("CHECKOUT_ADDRESS_INVALID",assertThrows(CheckoutException.class,()->service.preview(buyer,input,"req",null)).code());
+        verifyNoInteractions(catalog,inventory,shipment,vouchers);
+    }
+    @Test void rejectsAmbiguousOrDuplicateSelectionsBeforeCallingUpstreams() {
+        for (var ids:List.of(List.of("i1,i2"),List.of("i1","i1"),List.of(""))) {
+            var invalid=new CheckoutPreviewService.Request("cart",ids,address,List.of());
+            assertEquals("CHECKOUT_INVALID_INPUT",assertThrows(CheckoutException.class,
+                    ()->service.preview(buyer,invalid,"req",null)).code());
+        }
+        verifyNoInteractions(cart,catalog,auth,inventory,shipment,vouchers);
+    }
+}

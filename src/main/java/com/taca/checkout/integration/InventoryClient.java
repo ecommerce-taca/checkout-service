@@ -23,19 +23,32 @@ public class InventoryClient {
         Map<String,Availability> found=new LinkedHashMap<>();
         for (int offset=0;offset<ids.size();offset+=100) {
             List<String> batch=ids.subList(offset,Math.min(ids.size(),offset+100));
-            String query=URLEncoder.encode(String.join(",",batch),StandardCharsets.UTF_8);
-            List<?> rows;
-            try { rows=http.getList("/internal/inventory/availability?sku_ids="+query,requestId,traceparent); }
-            catch (UpstreamHttp.UpstreamFailure e) { throw unavailable(); }
-            for (Object row:rows) {
-                if (!(row instanceof Map<?,?> data) || !(data.get("sku_id") instanceof String id)
-                        || !(data.get("available_qty") instanceof Number qty) || !(data.get("status") instanceof String status)) throw unavailable();
-                Availability value=new Availability(id,qty.longValue(),status);
-                if (value.availableQty()<0 || found.putIfAbsent(id,value)!=null) throw unavailable();
-            }
+            fetch(batch,found,requestId,traceparent);
         }
         if (found.size()!=ids.size() || !found.keySet().containsAll(ids)) throw unavailable();
         return ids.stream().map(found::get).toList();
+    }
+    private void fetch(List<String> batch,Map<String,Availability> found,String requestId,String traceparent) {
+        String query=URLEncoder.encode(String.join(",",batch),StandardCharsets.UTF_8);
+        List<?> rows;
+        try { rows=http.getList("/internal/inventory/availability?sku_ids="+query,requestId,traceparent); }
+        catch (UpstreamHttp.UpstreamFailure e) {
+            if (e.status()!=404 || !e.code().equals("INVENTORY_SKU_NOT_FOUND")) throw unavailable();
+            if (batch.size()==1) { found.put(batch.getFirst(),new Availability(batch.getFirst(),0,"MISSING")); return; }
+            int middle=batch.size()/2;
+            fetch(batch.subList(0,middle),found,requestId,traceparent);
+            fetch(batch.subList(middle,batch.size()),found,requestId,traceparent);
+            return;
+        }
+        for (Object row:rows) {
+            if (!(row instanceof Map<?,?> data) || !(data.get("sku_id") instanceof String id) || !batch.contains(id)
+                    || !(data.get("available_qty") instanceof Number qty) || !(data.get("status") instanceof String status)) throw unavailable();
+            long quantity;
+            try { quantity=new java.math.BigDecimal(qty.toString()).longValueExact(); }
+            catch (ArithmeticException e) { throw unavailable(); }
+            Availability value=new Availability(id,quantity,status);
+            if (value.availableQty()<0 || found.putIfAbsent(id,value)!=null) throw unavailable();
+        }
     }
     public Map<String,Object> reserve(String intentId,Instant expiresAt,List<Map<String,Object>> items,String key,String requestId,String traceparent) {
         if (items==null||items.isEmpty()||items.size()>100||key==null||key.isBlank()) throw new IllegalArgumentException("Invalid reservation");

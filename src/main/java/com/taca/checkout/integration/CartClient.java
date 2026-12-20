@@ -37,6 +37,8 @@ public class CartClient {
             if (quantity<1||revision<1||price<1) throw unavailable();
             items.add(new Item(id,product,sku,shop,Math.toIntExact(quantity),revision,price));
         }
+        if (selected!=null && items.isEmpty())
+            throw new CheckoutException("CHECKOUT_CART_EMPTY",HttpStatus.CONFLICT,"Cart selection is empty");
         if (selected!=null && !new java.util.HashSet<>(items.stream().map(Item::itemId).toList()).equals(new java.util.HashSet<>(selected)))
             throw new CheckoutException("CHECKOUT_PRODUCT_UNAVAILABLE",HttpStatus.CONFLICT,"Selected cart item unavailable");
         return new Cart(cartId==null?null:cartId.toString(),List.copyOf(items));
