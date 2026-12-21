@@ -1,0 +1,9 @@
+.git
+.env
+.env.*
+report
+src
+ops
+scripts
+target/*
+!target/checkout-service-0.1.0-SNAPSHOT.jar
