@@ -1,6 +1,6 @@
 # Checkout Service
 
-Giai đoạn 1 tạo nền tảng Java 25, Spring Boot 4, MySQL 8.4, Kafka, Flyway và HTTP health. Các endpoint checkout/voucher được triển khai ở các giai đoạn tiếp theo theo [roadmap](../docs/checkout-docs/docs/roadmap.md).
+Checkout và voucher sử dụng Java 25, Spring Boot 4, MySQL 8.4, Kafka và Flyway. Xem [roadmap](../docs/checkout-docs/docs/roadmap.md) và [runbook](ops/release-runbook.md) để chuẩn bị rollout.
 
 ## Chạy local
 
@@ -14,3 +14,5 @@ Giai đoạn 1 tạo nền tảng Java 25, Spring Boot 4, MySQL 8.4, Kafka, Flyw
 ## Security
 
 `/api/v1/internal/**` yêu cầu `X-Internal-Service-Token`. Route business yêu cầu `X-Gateway-Service-Token` từ Gateway đáng tin cậy. Gateway phải xóa các header actor/token do client tự gửi trước khi inject context. Health nằm ngoài `/api/v1`. Không cấu hình token trống ở môi trường chạy.
+
+Route `/internal/**` cũng cần token nội bộ. Scrape `/actuator/prometheus` với `X-Internal-Service-Token`. Đặt `APP_ENV=production` để bật kiểm tra cấu hình khi khởi động. Xem `ops/checkout-alerts.yml` và `ops/release-runbook.md` để kiểm cảnh báo và phục hồi.

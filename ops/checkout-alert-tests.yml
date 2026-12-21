@@ -1,0 +1,31 @@
+rule_files:
+  - checkout-alerts.yml
+evaluation_interval: 1m
+tests:
+  - interval: 1m
+    input_series:
+      - series: checkout_outbox_oldest_seconds
+        values: '180+0x10'
+      - series: checkout_outbox_pending
+        values: '1+0x10'
+      - series: checkout_outbox_dlq
+        values: '1+0x10'
+      - series: checkout_saga_dlq
+        values: '0+0x10'
+      - series: checkout_recovery_last_refresh_seconds
+        values: '0+60x10'
+    alert_rule_test:
+      - eval_time: 6m
+        alertname: CheckoutOutboxBacklog
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+            exp_annotations:
+              summary: Checkout outbox delivery is delayed
+      - eval_time: 3m
+        alertname: CheckoutRecoveryDeadLetter
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+            exp_annotations:
+              summary: Checkout has dead-lettered work requiring investigation

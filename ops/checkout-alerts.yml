@@ -1,0 +1,24 @@
+groups:
+  - name: checkout-release
+    rules:
+      - alert: CheckoutOutboxBacklog
+        expr: checkout_outbox_oldest_seconds > 120 and checkout_outbox_pending > 0
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: Checkout outbox delivery is delayed
+      - alert: CheckoutRecoveryDeadLetter
+        expr: checkout_outbox_dlq > 0 or checkout_saga_dlq > 0
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: Checkout has dead-lettered work requiring investigation
+      - alert: CheckoutRecoveryMetricsStale
+        expr: time() - checkout_recovery_last_refresh_seconds > 120
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: Checkout recovery metrics are stale

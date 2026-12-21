@@ -9,9 +9,43 @@ spring:
     enabled: true
   kafka:
     bootstrap-servers: ${KAFKA_BOOTSTRAP_SERVERS:localhost:9092}
+    producer:
+      key-serializer: org.apache.kafka.common.serialization.StringSerializer
+      value-serializer: org.apache.kafka.common.serialization.StringSerializer
+  task:
+    scheduling:
+      pool:
+        size: 4
 server:
   port: ${PORT:8080}
 checkout:
+  environment: ${APP_ENV:local}
+  quote:
+    key-id: ${CHECKOUT_QUOTE_KEY_ID:v1}
+    key-base64: ${CHECKOUT_QUOTE_KEY_BASE64:}
+    previous-key-id: ${CHECKOUT_QUOTE_PREVIOUS_KEY_ID:}
+    previous-key-base64: ${CHECKOUT_QUOTE_PREVIOUS_KEY_BASE64:}
+  upstream:
+    cart:
+      url: ${CHECKOUT_CART_BASE_URL:http://localhost:8082}
+      token: ${CHECKOUT_CART_INTERNAL_TOKEN:}
+    catalog:
+      url: ${CHECKOUT_CATALOG_BASE_URL:http://localhost:3000}
+      token: ${CHECKOUT_CATALOG_INTERNAL_TOKEN:}
+      max-concurrency: ${CHECKOUT_CATALOG_MAX_CONCURRENCY:16}
+    auth:
+      url: ${CHECKOUT_AUTH_BASE_URL:http://localhost:8081}
+      token: ${CHECKOUT_AUTH_INTERNAL_TOKEN:}
+    inventory:
+      url: ${CHECKOUT_INVENTORY_BASE_URL:http://localhost:8083}
+      token: ${CHECKOUT_INVENTORY_INTERNAL_TOKEN:}
+    shipment:
+      url: ${CHECKOUT_SHIPMENT_BASE_URL:http://localhost:8084}
+      token: ${CHECKOUT_SHIPMENT_INTERNAL_TOKEN:}
+      carrier: ${CHECKOUT_SHIPPING_CARRIER:GHN}
+    order:
+      url: ${CHECKOUT_ORDER_BASE_URL:http://localhost:8085}
+      token: ${CHECKOUT_ORDER_INTERNAL_TOKEN:}
   security:
     internal-token: ${CHECKOUT_INTERNAL_TOKEN:}
     gateway-token: ${CHECKOUT_GATEWAY_TOKEN:}
@@ -19,7 +53,7 @@ management:
   endpoints:
     web:
       exposure:
-        include: health,info
+        include: health,info,metrics,prometheus
 logging:
   structured:
     format:
