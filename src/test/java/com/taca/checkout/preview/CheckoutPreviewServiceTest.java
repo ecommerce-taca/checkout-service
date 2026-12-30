@@ -63,6 +63,26 @@ class CheckoutPreviewServiceTest {
         verify(cart,never()).checkedOut(any(),any(),anyString(),anyString(),nullable(String.class));
     }
 
+    @Test void previewReturnsCodAvailabilityForEachShopAndBindsItToQuote() {
+        when(auth.pickup(eq(shopB),eq("req"),isNull()))
+                .thenReturn(new AuthUserClient.Pickup(shopB,false,Map.of("line1","Warehouse")));
+        var result=service.preview(buyer,input,"req",null);
+        var shops=(List<?>)result.get("shops");
+        Map<String,Object> byId=new HashMap<>();
+        for (var row:shops) {
+            var shop=(Map<?,?>)row;
+            byId.put((String)shop.get("shop_id"),shop.get("cod_enabled"));
+        }
+        assertEquals(Boolean.TRUE,byId.get(a));
+        assertEquals(Boolean.FALSE,byId.get(b));
+        String token=(String)result.get("quote_token");
+        assertFalse(service.verifyForPlace(buyer,input,token,"req",null).blocked());
+        when(auth.pickup(eq(shopB),eq("req"),isNull()))
+                .thenReturn(new AuthUserClient.Pickup(shopB,true,Map.of("line1","Warehouse")));
+        assertEquals("CHECKOUT_PRICE_CHANGED",assertThrows(CheckoutException.class,
+                ()->service.verifyForPlace(buyer,input,token,"req",null)).code());
+    }
+
     @Test void changedPriceAddressRevisionAndFeeInvalidateToken() {
         String token=(String)service.preview(buyer,input,"req",null).get("quote_token");
         when(catalog.product("p1","s1",a,"req",null)).thenReturn(new CatalogClient.Product("p1","s1",a,"A","Item A","A",110000,1000,""));
