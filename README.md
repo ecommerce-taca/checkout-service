@@ -9,6 +9,23 @@ Checkout và voucher đã có API preview, đặt hàng, status, quản lý vouc
 3. Chạy `./scripts/run-local.ps1` trong PowerShell để nạp `.env` và khởi động Checkout. Với shell khác, xuất các biến trong `.env` rồi chạy `mvn spring-boot:run`.
 4. Kiểm `GET http://localhost:8080/health/live` và `GET http://localhost:8080/health/ready`. Readiness 200 nghĩa là MySQL và Kafka sẵn sàng. Nó chưa kiểm kết nối tới tất cả service phụ thuộc.
 
+### Kết nối Cart và Inventory ở local
+
+Với Cart chạy bằng Spring Boot mặc định, dùng `CHECKOUT_CART_BASE_URL=http://localhost:1204`.
+Với Inventory chạy bằng Compose trong repository inventory-services, dùng
+`CHECKOUT_INVENTORY_BASE_URL=http://localhost:8082`. Nếu Checkout chạy trong
+Docker, đặt `CHECKOUT_CART_BASE_URL_DOCKER` và `CHECKOUT_INVENTORY_BASE_URL_DOCKER`
+theo địa chỉ mà container truy cập được. Có thể dùng các giá trị mặc định
+`host.docker.internal` của Compose.
+
+Đặt `CHECKOUT_INVENTORY_INTERNAL_TOKEN` trùng với
+`INVENTORY_SECURITY_INTERNAL_TOKEN` của Inventory. Inventory Compose cho phép
+ghi đè token qua biến môi trường. Giữ token trong cấu hình bí mật của môi trường.
+Sau khi đổi cấu hình, khởi động lại các service liên quan và thử lại
+`POST /api/v1/checkout/preview` qua Gateway. Nếu vẫn lỗi, kiểm tra log
+Checkout theo host, trạng thái HTTP và mã lỗi. Kiểm tra SKU đã được Inventory
+nhận từ Kafka và được người bán nhập tồn kho.
+
 ## Chạy Checkout bằng Docker
 
 Sau khi chạy `mvn -B -DskipTests package`, dùng `docker compose --env-file .env --profile app up -d --build`. Checkout được mở tại `http://localhost:8086`. Container dùng MySQL và Kafka trong Compose. URL các service bên ngoài mặc định trỏ tới `host.docker.internal` với cổng ghi trong `docker-compose.yaml`; đổi bằng các biến `CHECKOUT_*_BASE_URL_DOCKER` trong `.env` nếu cần. Kafka có listener nội bộ `kafka:29092` và listener host `localhost:9092`.

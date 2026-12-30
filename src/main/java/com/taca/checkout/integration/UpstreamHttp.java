@@ -8,9 +8,12 @@ import org.springframework.http.HttpStatus;
 import org.springframework.http.client.SimpleClientHttpRequestFactory;
 import org.springframework.web.client.RestClient;
 import org.springframework.web.client.RestClientResponseException;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 /** Shared envelope, token, timeout and tracing rules for internal service calls. */
 public final class UpstreamHttp {
+    private static final Logger log=LoggerFactory.getLogger(UpstreamHttp.class);
     private static final tools.jackson.databind.ObjectMapper JSON = new tools.jackson.databind.ObjectMapper();
     private final RestClient http;
     private final String baseUrl, token;
@@ -37,7 +40,10 @@ public final class UpstreamHttp {
         return mapped;
     }
     private Object call(String method,String path,Object body,String key,String requestId,String traceparent) {
-        if (token.isBlank() && !(publicGet && method.equals("GET"))) throw unavailable();
+        if (token.isBlank() && !(publicGet && method.equals("GET"))) {
+            log.warn("Internal dependency token missing: upstream={}",upstreamAuthority());
+            throw unavailable();
+        }
         try {
             long remaining=DependencyBudget.remainingMillis();
             RestClient client=http;
@@ -55,7 +61,10 @@ public final class UpstreamHttp {
             if (key!=null) request.header("Idempotency-Key",key);
             if (body!=null) request.body(body);
             Map<?,?> envelope=request.retrieve().body(Map.class);
-            if (envelope==null || !envelope.containsKey("data")) throw unavailable();
+            if (envelope==null || !envelope.containsKey("data")) {
+                log.warn("Invalid dependency response envelope: upstream={}",upstreamAuthority());
+                throw unavailable();
+            }
             return envelope.get("data");
         } catch (RestClientResponseException e) {
             int status=e.getStatusCode().value();
@@ -67,9 +76,19 @@ public final class UpstreamHttp {
                 } catch (RuntimeException ignored) { /* An upstream may return a non-JSON error. */ }
                 throw new UpstreamFailure(status,code);
             }
+            log.warn("Dependency HTTP failure: upstream={}, status={}",upstreamAuthority(),status);
             throw unavailable();
         } catch (UpstreamFailure | CheckoutException e) { throw e; }
-        catch (RuntimeException e) { throw unavailable(); }
+        catch (RuntimeException e) {
+            log.warn("Dependency transport failure: upstream={}, type={}",upstreamAuthority(),e.getClass().getSimpleName());
+            throw unavailable();
+        }
+    }
+    private String upstreamAuthority() {
+        try {
+            URI uri=URI.create(baseUrl);
+            return uri.getHost()==null?"invalid":uri.getHost()+(uri.getPort()<0?"":":"+uri.getPort());
+        } catch (IllegalArgumentException e) { return "invalid"; }
     }
     private static CheckoutException unavailable() { return new CheckoutException("CHECKOUT_DEPENDENCY_UNAVAILABLE",HttpStatus.SERVICE_UNAVAILABLE,"Dependency unavailable"); }
     public static final class UpstreamFailure extends RuntimeException {

@@ -15,7 +15,7 @@ import org.springframework.stereotype.Component;
 @Component
 public class CartClient {
     private final UpstreamHttp http;
-    public CartClient(@Value("${checkout.upstream.cart.url:http://localhost:8082}") String url,
+    public CartClient(@Value("${checkout.upstream.cart.url:http://localhost:1204}") String url,
                       @Value("${checkout.upstream.cart.token:}") String token) { http=new UpstreamHttp(url,token); }
     public Cart read(UUID buyer,String selectedItemIds,String requestId,String traceparent) {
         List<String> selected=selectedItemIds==null?null:java.util.Arrays.stream(selectedItemIds.split(",",-1)).map(String::trim).toList();

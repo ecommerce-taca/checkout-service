@@ -27,7 +27,7 @@ checkout:
     previous-key-base64: ${CHECKOUT_QUOTE_PREVIOUS_KEY_BASE64:}
   upstream:
     cart:
-      url: ${CHECKOUT_CART_BASE_URL:http://localhost:8082}
+      url: ${CHECKOUT_CART_BASE_URL:http://localhost:1204}
       token: ${CHECKOUT_CART_INTERNAL_TOKEN:}
     catalog:
       url: ${CHECKOUT_CATALOG_BASE_URL:http://localhost:3000}
@@ -37,7 +37,7 @@ checkout:
       url: ${CHECKOUT_AUTH_BASE_URL:http://localhost:8081}
       token: ${CHECKOUT_AUTH_INTERNAL_TOKEN:}
     inventory:
-      url: ${CHECKOUT_INVENTORY_BASE_URL:http://localhost:8083}
+      url: ${CHECKOUT_INVENTORY_BASE_URL:http://localhost:8082}
       token: ${CHECKOUT_INVENTORY_INTERNAL_TOKEN:}
     shipment:
       url: ${CHECKOUT_SHIPMENT_BASE_URL:http://localhost:8084}

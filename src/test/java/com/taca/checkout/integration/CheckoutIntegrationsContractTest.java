@@ -95,6 +95,23 @@ class CheckoutIntegrationsContractTest {
         assertEquals("/internal/inventory/reservations/reservation/release",path);
         assertEquals("release-reservation",key);
     }
+    @Test void inventoryMissingSkuIsUnavailableStockButWrongEndpointRemainsDependencyFailure() {
+        InventoryClient client=new InventoryClient(base(),"inventory-secret");
+        status=404;
+        response="{\"error\":{\"code\":\"INVENTORY_SKU_NOT_FOUND\",\"message\":\"SKU not found\"}}";
+        var result=client.availability(List.of("missing-sku"),"request-1",null);
+        assertEquals(List.of(new InventoryClient.Availability("missing-sku",0,"MISSING")),result);
+
+        response="{\"message\":\"No route matched with those values\"}";
+        var failure=assertThrows(CheckoutException.class,
+                ()->client.availability(List.of("missing-sku"),"request-1",null));
+        assertEquals("CHECKOUT_DEPENDENCY_UNAVAILABLE",failure.code());
+
+        status=200;
+        data("[{\"sku_id\":\"missing-sku\",\"available_qty\":-1,\"status\":\"ACTIVE\"}]");
+        assertEquals("CHECKOUT_DEPENDENCY_UNAVAILABLE",assertThrows(CheckoutException.class,
+                ()->client.availability(List.of("missing-sku"),"request-1",null)).code());
+    }
     @Test void shipmentRequiresFeeAndFullItems() {
         data("{\"fee\":20000,\"currency\":\"VND\",\"carrier\":\"MOCK\",\"quote_expires_at\":\"2099-01-01T00:00:00Z\"}");
         ShipmentClient client=new ShipmentClient(base(),"ship-secret","MOCK","test");
