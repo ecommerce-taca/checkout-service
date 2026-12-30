@@ -11,11 +11,14 @@ import java.util.Map;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Component;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 @Component
 public class InventoryClient {
+    private static final Logger log=LoggerFactory.getLogger(InventoryClient.class);
     private final UpstreamHttp http;
-    public InventoryClient(@Value("${checkout.upstream.inventory.url:http://localhost:8083}") String url,
+    public InventoryClient(@Value("${checkout.upstream.inventory.url:http://localhost:8082}") String url,
                            @Value("${checkout.upstream.inventory.token:}") String token) { http=new UpstreamHttp(url,token); }
     public List<Availability> availability(List<String> skuIds,String requestId,String traceparent) {
         if (skuIds==null || skuIds.isEmpty() || skuIds.stream().anyMatch(id->id==null||id.isBlank())) throw new IllegalArgumentException("Invalid SKU list");
@@ -33,7 +36,10 @@ public class InventoryClient {
         List<?> rows;
         try { rows=http.getList("/internal/inventory/availability?sku_ids="+query,requestId,traceparent); }
         catch (UpstreamHttp.UpstreamFailure e) {
-            if (e.status()!=404 || !e.code().equals("INVENTORY_SKU_NOT_FOUND")) throw unavailable();
+            if (e.status()!=404 || !e.code().equals("INVENTORY_SKU_NOT_FOUND")) {
+                log.warn("Inventory availability rejected: status={}, code={}, request_id={}",e.status(),e.code(),safeRequestId(requestId));
+                throw unavailable();
+            }
             if (batch.size()==1) { found.put(batch.getFirst(),new Availability(batch.getFirst(),0,"MISSING")); return; }
             int middle=batch.size()/2;
             fetch(batch.subList(0,middle),found,requestId,traceparent);
@@ -76,4 +82,7 @@ public class InventoryClient {
     }
     private static CheckoutException unavailable() { return new CheckoutException("CHECKOUT_DEPENDENCY_UNAVAILABLE",HttpStatus.SERVICE_UNAVAILABLE,"Inventory unavailable"); }
     public record Availability(String skuId,long availableQty,String status) {}
+    private static String safeRequestId(String value) {
+        return value!=null && value.matches("[A-Za-z0-9._:-]{1,64}")?value:"unknown";
+    }
 }
