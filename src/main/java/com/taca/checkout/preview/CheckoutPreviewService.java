@@ -95,6 +95,7 @@ public class CheckoutPreviewService {
         }
         List<CheckoutCalculator.Shop> priceShops=new ArrayList<>();
         Map<String,List<Map<String,Object>>> displayItems=new TreeMap<>();
+        Map<String,Boolean> codEnabledByShop=new HashMap<>();
         List<Map<String,Object>> boundShops=new ArrayList<>();
         Instant expiry=null;
         for (var group:grouped.entrySet()) {
@@ -121,6 +122,7 @@ public class CheckoutPreviewService {
             expiry=expiry==null || quote.expiresAt().isBefore(expiry)?quote.expiresAt():expiry;
             priceShops.add(new CheckoutCalculator.Shop(shop,quote.fee(),lines));
             displayItems.put(shop,shown);
+            codEnabledByShop.put(shop,pickup.codEnabled());
             boundShops.add(map("shop_id",shop,"pickup",pickup.addressSnapshot(),"cod_enabled",pickup.codEnabled(),"fee",quote.fee()));
         }
         snapshot.put("shops",boundShops);
@@ -148,7 +150,8 @@ public class CheckoutPreviewService {
             for (var amount:calculated.orders()) {
                 var items=displayItems.get(amount.shopId());
                 String name=products.get((String)items.getFirst().get("item_id")).shopName();
-                shops.add(map("shop_id",amount.shopId(),"shop_name",name,"items",items,"subtotal",amount.subtotal(),
+                shops.add(map("shop_id",amount.shopId(),"shop_name",name,"cod_enabled",codEnabledByShop.get(amount.shopId()),
+                        "items",items,"subtotal",amount.subtotal(),
                         "shipping_fee",amount.shippingFee(),"discount",Math.addExact(amount.discount(),amount.freeshipDiscount()),
                         "tax",amount.tax(),"shop_total",amount.grandTotal()));
                 subtotal=Math.addExact(subtotal,amount.subtotal()); shipping=Math.addExact(shipping,amount.shippingFee());
