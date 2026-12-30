@@ -28,8 +28,9 @@ public class CheckoutPreviewService {
 
     public Map<String,Object> preview(UUID buyer,Request input,String request,String trace) {
         Prepared result=prepare(buyer,input,request,trace);
-        var issued=tokens.issue(buyer,result.snapshot(),result.quoteExpiry());
         Map<String,Object> response=new LinkedHashMap<>(result.response());
+        if (result.blocked()) return response;
+        var issued=tokens.issue(buyer,result.snapshot(),result.quoteExpiry());
         response.put("quote_token",issued.token()); response.put("expires_at",issued.expiresAt().toString());
         return response;
     }

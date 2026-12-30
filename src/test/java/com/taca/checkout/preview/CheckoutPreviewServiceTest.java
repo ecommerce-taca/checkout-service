@@ -57,6 +57,8 @@ class CheckoutPreviewServiceTest {
         assertEquals(560000L,summary.get("grand_total"));
         assertEquals(2,((List<?>)result.get("shops")).size());
         String token=(String)result.get("quote_token");
+        assertNotNull(token);
+        assertNotNull(result.get("expires_at"));
         assertFalse(service.verifyForPlace(buyer,input,token,"req",null).blocked());
         verify(inventory,never()).reserve(anyString(),any(),anyList(),anyString(),anyString(),nullable(String.class));
         verify(inventory,never()).release(anyString(),anyString(),anyString(),nullable(String.class));
@@ -102,11 +104,23 @@ class CheckoutPreviewServiceTest {
     }
 
     @Test void lowStockWarnsAndCannotPlace() {
+        String validToken=(String)service.preview(buyer,input,"req",null).get("quote_token");
         when(inventory.availability(anyList(),eq("req"),isNull())).thenReturn(List.of(
                 new InventoryClient.Availability("s1",1,"ACTIVE"),new InventoryClient.Availability("s2",10,"ACTIVE")));
         var result=service.preview(buyer,input,"req",null);
         assertTrue(((List<?>)result.get("warnings")).stream().anyMatch(w->"STOCK_LOW".equals(((Map<?,?>)w).get("code"))));
-        assertThrows(CheckoutException.class,()->service.verifyForPlace(buyer,input,(String)result.get("quote_token"),"req",null));
+        assertFalse(result.containsKey("quote_token"));
+        assertFalse(result.containsKey("expires_at"));
+        assertThrows(CheckoutException.class,()->service.verifyForPlace(buyer,input,validToken,"req",null));
+    }
+
+    @Test void unavailableProductReturnsWarningWithoutQuote() {
+        when(catalog.product("p2","s2",b,"req",null)).thenThrow(new CheckoutException(
+                "CHECKOUT_PRODUCT_UNAVAILABLE",org.springframework.http.HttpStatus.CONFLICT,"Product unavailable"));
+        var result=service.preview(buyer,input,"req",null);
+        assertTrue(((List<?>)result.get("warnings")).stream().anyMatch(w->"ITEM_UNAVAILABLE".equals(((Map<?,?>)w).get("code"))));
+        assertFalse(result.containsKey("quote_token"));
+        assertFalse(result.containsKey("expires_at"));
     }
 
     @Test void placeRejectsEmptyCartBeforeOtherDependencies() {
