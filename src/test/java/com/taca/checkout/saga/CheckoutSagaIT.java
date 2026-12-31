@@ -272,6 +272,149 @@ class CheckoutSagaIT {
                 String.class,UuidBinary.encode(f.group()),UuidBinary.encode(f.shopVoucher())));
         assertEquals(0L,((Map<?,?>)((List<?>)result.get("orders")).getFirst()).get("absorbed_amount"));
     }
+
+    @SuppressWarnings("unchecked")
+    private Map<UUID,UUID> placeFreeshipGroup(String key,List<Map<String,Object>> items,List<Map<String,Object>> shops,
+                                              long freeshipValue,long freeshipMin,long platformValue,long platformMin,
+                                              UUID shopVoucherShop,long shopVoucherValue) {
+        db.update("UPDATE vouchers SET value=?,min_order=? WHERE id=?",freeshipValue,freeshipMin,UuidBinary.encode(freeshop));
+        var vouchersList=new ArrayList<Map<String,Object>>();
+        var fs=voucher(freeshop,"FREESHIP","FREESHIP",freeshipValue); fs.put("min_order",freeshipMin);
+        vouchersList.add(fs);
+        if(platformValue>0) {
+            db.update("UPDATE vouchers SET value=?,min_order=? WHERE id=?",platformValue,platformMin,UuidBinary.encode(voucher));
+            var pl=voucher(voucher,"PLATFORM","FIXED",platformValue); pl.put("min_order",platformMin);
+            vouchersList.add(pl);
+        }
+        if(shopVoucherShop!=null) {
+            UUID shopVoucher=id();
+            db.update("INSERT INTO vouchers (id,code,scope,shop_id,discount_type,value,min_order,starts_at,expires_at,status,created_by,version,created_at,updated_at) VALUES (?,?,'SHOP',?,'FIXED',?,0,DATE_SUB(NOW(6),INTERVAL 1 DAY),DATE_ADD(NOW(6),INTERVAL 1 DAY),'ACTIVE',?,1,NOW(6),NOW(6))",
+                    UuidBinary.encode(shopVoucher),"S"+shopVoucher.toString().replace("-","").substring(0,20),
+                    UuidBinary.encode(shopVoucherShop),shopVoucherValue,UuidBinary.encode(buyer));
+            vouchersList.add(m("id",shopVoucher.toString(),"code","SHOP","scope","SHOP","shop_id",shopVoucherShop.toString(),
+                    "type","FIXED","value",shopVoucherValue,"min_order",0,"max",null,"version",1));
+        }
+        snapshot.put("items",items);
+        snapshot.put("shops",shops);
+        snapshot.put("vouchers",vouchersList);
+        var result=service.place(buyer,key,input,"COD","token","req",null);
+        UUID group=UUID.fromString((String)result.get("checkout_group_id"));
+        Map<UUID,UUID> orderByShop=new HashMap<>();
+        for(var row:(List<Map<String,Object>>)result.get("orders"))
+            orderByShop.put(UUID.fromString((String)row.get("shop_id")),UUID.fromString((String)row.get("order_id")));
+        orderByShop.put(null,group);
+        return orderByShop;
+    }
+
+    @SuppressWarnings("unchecked")
+    @Test void recalculateFreeshipEligibleByRemainingSubtotalEvenWhenShippingBelowMinOrder() {
+        // Shop A: subtotal 300k, ship 25k; Shop B: subtotal 200k, ship 25k; FREESHIP min_order 250k, value 50k.
+        // Cancel Shop B -> remaining Shop A has subtotal 300k >= 250k, ship 25k < 250k -> NOT absorbed.
+        var placed=placeFreeshipGroup("fs-eligible",
+                List.of(item("i1",shopA,300_000),item("i2",shopB,200_000)),
+                List.of(m("shop_id",shopA.toString(),"fee",25_000,"cod_enabled",true),
+                        m("shop_id",shopB.toString(),"fee",25_000,"cod_enabled",true)),
+                50_000,250_000,0,0,null,0);
+        UUID group=placed.get(null), orderA=placed.get(shopA), orderB=placed.get(shopB);
+
+        var res=recalculate.recalculate(group,"cancel-b-fs-ok",new VoucherRecalculateController.Body(
+                List.of(orderB),List.of(new VoucherRecalculateController.Remaining(orderA,false))));
+        var order=(Map<String,Object>)((List<?>)res.get("orders")).getFirst();
+        assertEquals(0L,order.get("absorbed_amount"));
+        assertEquals("NONE",order.get("adjustment"));
+        assertEquals(25_000L,((Map<?,?>)order.get("amounts")).get("freeship_discount"));
+        assertEquals(300_000L,((Map<?,?>)order.get("amounts")).get("grand_total"));
+        assertEquals(25_000L,db.queryForObject("SELECT discount_amount FROM voucher_redemptions WHERE checkout_group_id=? AND voucher_id=?",
+                Long.class,UuidBinary.encode(group),UuidBinary.encode(freeshop)));
+        assertEquals(0,db.queryForObject("SELECT COUNT(*) FROM voucher_adjustments WHERE checkout_group_id=? AND type='VOUCHER_ADJUSTMENT_ABSORBED'",
+                Integer.class,UuidBinary.encode(group)));
+    }
+
+    @SuppressWarnings("unchecked")
+    @Test void recalculateFreeshipAbsorbedByRemainingSubtotalEvenWhenShippingAboveMinOrder() {
+        // Shop A: subtotal 150k, ship 250k; Shop B: subtotal 200k, ship 50k; FREESHIP min_order 200k, value 300k.
+        // Before cancel: subtotal 350k >= 200k. Cancel Shop B -> remaining subtotal 150k < 200k even though ship 250k > 200k -> ABSORBED 250k.
+        var placed=placeFreeshipGroup("fs-absorbed-high-ship",
+                List.of(item("i1",shopA,150_000),item("i2",shopB,200_000)),
+                List.of(m("shop_id",shopA.toString(),"fee",250_000,"cod_enabled",true),
+                        m("shop_id",shopB.toString(),"fee",50_000,"cod_enabled",true)),
+                300_000,200_000,0,0,null,0);
+        UUID group=placed.get(null), orderA=placed.get(shopA), orderB=placed.get(shopB);
+
+        var res=recalculate.recalculate(group,"cancel-b-fs-abs",new VoucherRecalculateController.Body(
+                List.of(orderB),List.of(new VoucherRecalculateController.Remaining(orderA,false))));
+        var order=(Map<String,Object>)((List<?>)res.get("orders")).getFirst();
+        assertEquals(250_000L,order.get("absorbed_amount"));
+        assertEquals("VOUCHER_ADJUSTMENT_ABSORBED",order.get("adjustment"));
+        assertEquals(250_000L,((Map<?,?>)order.get("amounts")).get("freeship_discount"));
+        assertEquals(150_000L,((Map<?,?>)order.get("amounts")).get("grand_total"));
+        assertEquals(250_000L,db.queryForObject("SELECT discount_amount FROM voucher_redemptions WHERE checkout_group_id=? AND voucher_id=?",
+                Long.class,UuidBinary.encode(group),UuidBinary.encode(freeshop)));
+        assertEquals(1,db.queryForObject("SELECT COUNT(*) FROM voucher_adjustments WHERE checkout_group_id=? AND order_id=? AND voucher_id=? AND type='VOUCHER_ADJUSTMENT_ABSORBED' AND absorbed_amount=250000",
+                Integer.class,UuidBinary.encode(group),UuidBinary.encode(orderA),UuidBinary.encode(freeshop)));
+    }
+
+    @SuppressWarnings("unchecked")
+    @Test void recalculateFreeshipRemainingShippingZeroReleasesVoucherWithoutAbsorption() {
+        // Remaining order has shipping_fee = 0 and subtotal >= min_order -> freeship released, absorbed_amount = 0.
+        var zeroShip=placeFreeshipGroup("fs-zero-ship",
+                List.of(item("i1",shopA,250_000),item("i2",shopB,150_000)),
+                List.of(m("shop_id",shopA.toString(),"fee",0,"cod_enabled",true),
+                        m("shop_id",shopB.toString(),"fee",30_000,"cod_enabled",true)),
+                30_000,200_000,0,0,null,0);
+        UUID zGroup=zeroShip.get(null), zOrderA=zeroShip.get(shopA), zOrderB=zeroShip.get(shopB);
+        var zRes=recalculate.recalculate(zGroup,"cancel-b-zero-ship",new VoucherRecalculateController.Body(
+                List.of(zOrderB),List.of(new VoucherRecalculateController.Remaining(zOrderA,false))));
+        var zOrder=(Map<String,Object>)((List<?>)zRes.get("orders")).getFirst();
+        assertEquals(0L,zOrder.get("absorbed_amount"));
+        assertEquals("NONE",zOrder.get("adjustment"));
+        assertEquals(0L,((Map<?,?>)zOrder.get("amounts")).get("shipping_fee"));
+        assertEquals(0L,((Map<?,?>)zOrder.get("amounts")).get("freeship_discount"));
+        assertEquals("RELEASED",db.queryForObject("SELECT status FROM voucher_redemptions WHERE checkout_group_id=? AND voucher_id=?",
+                String.class,UuidBinary.encode(zGroup),UuidBinary.encode(freeshop)));
+    }
+
+    @SuppressWarnings("unchecked")
+    @Test void recalculateFreeshipThreeShopsWithZeroShippingOrderUsesCombinedSubtotal() {
+        // 3 shops where remaining includes a 0-shipping order + a 20k-shipping order,
+        // combined subtotal (400k) meets FREESHIP min_order (350k) even though remaining shipping (20k) is well below min_order.
+        UUID shopC=id();
+        var threeShop=placeFreeshipGroup("fs-three-zero-ship",
+                List.of(item("i1",shopA,300_000),item("i2",shopB,100_000),item("i3",shopC,100_000)),
+                List.of(m("shop_id",shopA.toString(),"fee",0,"cod_enabled",true),
+                        m("shop_id",shopB.toString(),"fee",20_000,"cod_enabled",true),
+                        m("shop_id",shopC.toString(),"fee",20_000,"cod_enabled",true)),
+                40_000,350_000,0,0,null,0);
+        UUID tGroup=threeShop.get(null), tOrderA=threeShop.get(shopA), tOrderB=threeShop.get(shopB), tOrderC=threeShop.get(shopC);
+        var tRes=recalculate.recalculate(tGroup,"cancel-c-zero-ship",new VoucherRecalculateController.Body(
+                List.of(tOrderC),List.of(new VoucherRecalculateController.Remaining(tOrderA,false),
+                        new VoucherRecalculateController.Remaining(tOrderB,false))));
+        for(var o:(List<Map<String,Object>>)tRes.get("orders")) {
+            assertEquals(0L,o.get("absorbed_amount"));
+            assertEquals("NONE",o.get("adjustment"));
+        }
+    }
+
+    @SuppressWarnings("unchecked")
+    @Test void recalculateShopAndPlatformUsePostShopGoodsWhileFreeshipUsesGrossSubtotal() {
+        // Remaining Shop A: subtotal 300k, shop_discount 100k -> goods 200k < platform min_order 250k (PLATFORM absorbed),
+        // while gross subtotal 300k >= freeship min_order 250k (FREESHIP NOT absorbed).
+        var mixed=placeFreeshipGroup("fs-vs-platform-shop",
+                List.of(item("i1",shopA,300_000),item("i2",shopB,200_000)),
+                List.of(m("shop_id",shopA.toString(),"fee",20_000,"cod_enabled",true),
+                        m("shop_id",shopB.toString(),"fee",20_000,"cod_enabled",true)),
+                40_000,250_000,40_000,250_000,shopA,100_000);
+        UUID mGroup=mixed.get(null), mOrderA=mixed.get(shopA), mOrderB=mixed.get(shopB);
+        var mRes=recalculate.recalculate(mGroup,"cancel-b-mixed",new VoucherRecalculateController.Body(
+                List.of(mOrderB),List.of(new VoucherRecalculateController.Remaining(mOrderA,false))));
+        var mOrder=(Map<String,Object>)((List<?>)mRes.get("orders")).getFirst();
+        assertEquals(20_000L,mOrder.get("absorbed_amount"));
+        assertEquals("VOUCHER_ADJUSTMENT_ABSORBED",mOrder.get("adjustment"));
+        assertEquals(1,db.queryForObject("SELECT COUNT(*) FROM voucher_adjustments WHERE checkout_group_id=? AND order_id=? AND voucher_id=? AND type='VOUCHER_ADJUSTMENT_ABSORBED' AND absorbed_amount=20000",
+                Integer.class,UuidBinary.encode(mGroup),UuidBinary.encode(mOrderA),UuidBinary.encode(voucher)));
+        assertEquals(0,db.queryForObject("SELECT COUNT(*) FROM voucher_adjustments WHERE checkout_group_id=? AND order_id=? AND voucher_id=? AND type='VOUCHER_ADJUSTMENT_ABSORBED'",
+                Integer.class,UuidBinary.encode(mGroup),UuidBinary.encode(mOrderA),UuidBinary.encode(freeshop)));
+    }
     @Test void abortTimeoutNeverReleasesThenAbortedCompensates() {
         doThrow(new RuntimeException("lost")).when(orders).create(anyString(),anyMap(),anyString(),isNull());
         assertThrows(CheckoutException.class,()->service.place(buyer,"abort",input,"COD","token","req",null));

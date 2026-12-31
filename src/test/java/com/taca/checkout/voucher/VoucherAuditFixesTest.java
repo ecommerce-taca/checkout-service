@@ -7,6 +7,7 @@ import static org.mockito.Mockito.*;
 import com.taca.checkout.platform.ActorContext;
 import com.taca.checkout.platform.CheckoutException;
 import com.taca.checkout.platform.UuidBinary;
+import com.taca.checkout.pricing.CheckoutCalculator;
 import java.sql.ResultSet;
 import java.sql.Timestamp;
 import java.time.Instant;
@@ -172,5 +173,146 @@ class VoucherAuditFixesTest {
         assertEquals("ACTIVE", row.get("status"));
         assertEquals("EXPIRED", row.get("effective_status"));
         assertNull(row.get("remaining_usage"));
+    }
+
+    @SuppressWarnings("unchecked")
+    @Test
+    void freeshipEligibilityConsistentBetweenBuyerVoucherServiceAndCheckoutCalculator() {
+        JdbcTemplate jdbc = mock(JdbcTemplate.class);
+        VoucherCartClient carts = mock(VoucherCartClient.class);
+        BuyerVoucherService service = new BuyerVoucherService(jdbc, carts);
+        CheckoutCalculator calculator = new CheckoutCalculator();
+        UUID buyer = UUID.randomUUID();
+        UUID voucherId = UUID.randomUUID();
+        String shopA = UUID.randomUUID().toString();
+        String shopB = UUID.randomUUID().toString();
+        Instant now = Instant.now();
+
+        Map<String, Object> row = new LinkedHashMap<>(Map.ofEntries(
+                Map.entry("voucher_id", voucherId.toString()),
+                Map.entry("code", "FS200K"),
+                Map.entry("scope", "FREESHIP"),
+                Map.entry("discount_type", "FREESHIP"),
+                Map.entry("value", 30_000L),
+                Map.entry("min_order", 200_000L),
+                Map.entry("usage_limit", 100),
+                Map.entry("used_count", 0),
+                Map.entry("starts_at", now.minus(1, ChronoUnit.DAYS).toString()),
+                Map.entry("expires_at", now.plus(5, ChronoUnit.DAYS).toString()),
+                Map.entry("status", "ACTIVE"),
+                Map.entry("version", 1L)
+        ));
+        CheckoutCalculator.Voucher calcVoucher = new CheckoutCalculator.Voucher(
+                voucherId.toString(), CheckoutCalculator.Scope.FREESHIP, null,
+                CheckoutCalculator.DiscountType.FREESHIP, 30_000L, 200_000L, null);
+
+        when(jdbc.query(startsWith("SELECT * FROM vouchers WHERE code=?"), any(RowMapper.class), eq("FS200K")))
+                .thenReturn(List.of(row));
+        when(jdbc.query(startsWith("SELECT * FROM vouchers WHERE status IN"), any(RowMapper.class)))
+                .thenReturn(List.of(row));
+        when(jdbc.queryForObject(startsWith("SELECT COUNT(*) FROM voucher_redemptions"), eq(Integer.class),
+                any(byte[].class), any(byte[].class))).thenReturn(0);
+
+        // Case 1: subtotal == min_order (200_000), shippingFee < min_order (25_000) -> eligible in both
+        when(carts.read(buyer, "cart-1", null, "req-eq"))
+                .thenReturn(new VoucherCartClient.Cart(List.of(new VoucherCartClient.CartItem("i1", shopA, 200_000))));
+        assertEquals(Boolean.TRUE, service.validate(buyer, "FS200K", "cart-1", null, null, "req-eq").get("valid"));
+        assertEquals(Boolean.TRUE, service.list(buyer, "cart-1", null, "FREESHIP", null, "AVAILABLE", 1, 20, "req-eq")
+                .data().getFirst().get("eligible"));
+        CheckoutCalculator.Result eqResult = calculator.calculate(
+                List.of(new CheckoutCalculator.Shop(shopA, 25_000, List.of(new CheckoutCalculator.Item("i1", 200_000, 1, 0)))),
+                List.of(calcVoucher));
+        assertEquals(25_000L, eqResult.freeshipDiscount());
+        assertTrue(eqResult.warnings().isEmpty());
+
+        // Case 2: shipBase > min_order (250_000), subtotal < min_order (150_000) -> ineligible in both
+        when(carts.read(buyer, "cart-1", null, "req-lt"))
+                .thenReturn(new VoucherCartClient.Cart(List.of(new VoucherCartClient.CartItem("i1", shopA, 150_000))));
+        Map<String, Object> ltValidate = service.validate(buyer, "FS200K", "cart-1", null, null, "req-lt");
+        assertEquals(Boolean.FALSE, ltValidate.get("valid"));
+        assertEquals("MIN_ORDER_NOT_MET", ltValidate.get("reason"));
+        Map<String, Object> ltList = service.list(buyer, "cart-1", null, "FREESHIP", null, "AVAILABLE", 1, 20, "req-lt")
+                .data().getFirst();
+        assertEquals(Boolean.FALSE, ltList.get("eligible"));
+        assertEquals("MIN_ORDER_NOT_MET", ltList.get("ineligible_reason"));
+        CheckoutCalculator.Result ltResult = calculator.calculate(
+                List.of(new CheckoutCalculator.Shop(shopA, 250_000, List.of(new CheckoutCalculator.Item("i1", 150_000, 1, 0)))),
+                List.of(calcVoucher));
+        assertEquals(0L, ltResult.freeshipDiscount());
+        assertEquals(List.of("VOUCHER_NOT_APPLICABLE:" + voucherId), ltResult.warnings());
+
+        // Case 3: multi-shop combined subtotal >= min_order (120_000 + 100_000 = 220_000), shippingFee = 40_000 -> eligible in both
+        when(carts.read(buyer, "cart-1", null, "req-multi"))
+                .thenReturn(new VoucherCartClient.Cart(List.of(
+                        new VoucherCartClient.CartItem("i1", shopA, 120_000),
+                        new VoucherCartClient.CartItem("i2", shopB, 100_000))));
+        assertEquals(Boolean.TRUE, service.validate(buyer, "FS200K", "cart-1", null, null, "req-multi").get("valid"));
+        CheckoutCalculator.Result multiResult = calculator.calculate(
+                List.of(
+                        new CheckoutCalculator.Shop(shopA, 20_000, List.of(new CheckoutCalculator.Item("i1", 120_000, 1, 0))),
+                        new CheckoutCalculator.Shop(shopB, 20_000, List.of(new CheckoutCalculator.Item("i2", 100_000, 1, 0)))),
+                List.of(calcVoucher));
+        assertEquals(30_000L, multiResult.freeshipDiscount());
+        assertTrue(multiResult.warnings().isEmpty());
+    }
+
+    @Test
+    void shopAndPlatformVoucherValidateMinOrderRemainUnchanged() {
+        JdbcTemplate jdbc = mock(JdbcTemplate.class);
+        VoucherCartClient carts = mock(VoucherCartClient.class);
+        BuyerVoucherService service = new BuyerVoucherService(jdbc, carts);
+        UUID buyer = UUID.randomUUID();
+        String shopA = UUID.randomUUID().toString();
+        String shopB = UUID.randomUUID().toString();
+        Instant now = Instant.now();
+
+        Map<String, Object> shopVoucher = new LinkedHashMap<>(Map.ofEntries(
+                Map.entry("voucher_id", UUID.randomUUID().toString()),
+                Map.entry("code", "SHOP50"),
+                Map.entry("scope", "SHOP"),
+                Map.entry("shop_id", shopA),
+                Map.entry("discount_type", "FIXED"),
+                Map.entry("value", 20_000L),
+                Map.entry("min_order", 200_000L),
+                Map.entry("usage_limit", 10),
+                Map.entry("used_count", 0),
+                Map.entry("starts_at", now.minus(1, ChronoUnit.DAYS).toString()),
+                Map.entry("expires_at", now.plus(5, ChronoUnit.DAYS).toString()),
+                Map.entry("status", "ACTIVE"),
+                Map.entry("version", 1L)
+        ));
+        Map<String, Object> platformVoucher = new LinkedHashMap<>(Map.ofEntries(
+                Map.entry("voucher_id", UUID.randomUUID().toString()),
+                Map.entry("code", "PLAT50"),
+                Map.entry("scope", "PLATFORM"),
+                Map.entry("discount_type", "FIXED"),
+                Map.entry("value", 50_000L),
+                Map.entry("min_order", 300_000L),
+                Map.entry("usage_limit", 10),
+                Map.entry("used_count", 0),
+                Map.entry("starts_at", now.minus(1, ChronoUnit.DAYS).toString()),
+                Map.entry("expires_at", now.plus(5, ChronoUnit.DAYS).toString()),
+                Map.entry("status", "ACTIVE"),
+                Map.entry("version", 1L)
+        ));
+
+        when(jdbc.query(startsWith("SELECT * FROM vouchers WHERE code=?"), any(RowMapper.class), eq("SHOP50")))
+                .thenReturn(List.of(shopVoucher));
+        when(jdbc.query(startsWith("SELECT * FROM vouchers WHERE code=?"), any(RowMapper.class), eq("PLAT50")))
+                .thenReturn(List.of(platformVoucher));
+        when(jdbc.queryForObject(startsWith("SELECT COUNT(*) FROM voucher_redemptions"), eq(Integer.class),
+                any(byte[].class), any(byte[].class))).thenReturn(0);
+        when(carts.read(buyer, "cart-1", null, "req-1"))
+                .thenReturn(new VoucherCartClient.Cart(List.of(
+                        new VoucherCartClient.CartItem("i1", shopA, 150_000),
+                        new VoucherCartClient.CartItem("i2", shopB, 150_000))));
+
+        Map<String, Object> shopRes = service.validate(buyer, "SHOP50", "cart-1", shopA, null, "req-1");
+        assertEquals(Boolean.FALSE, shopRes.get("valid"));
+        assertEquals("MIN_ORDER_NOT_MET", shopRes.get("reason"));
+
+        Map<String, Object> platRes = service.validate(buyer, "PLAT50", "cart-1", null, null, "req-1");
+        assertEquals(Boolean.TRUE, platRes.get("valid"));
+        assertEquals(50_000L, platRes.get("discount_amount"));
     }
 }

@@ -147,4 +147,50 @@ class CheckoutPreviewServiceTest {
         }
         verifyNoInteractions(cart,catalog,auth,inventory,shipment,vouchers);
     }
+
+    @Test void previewFreeshipEligibilityUsesSubtotalNotShippingFee() {
+        var fsInput=new CheckoutPreviewService.Request("cart",List.of("i1","i2"),address,List.of("fs"));
+
+        // subtotal = 600_000 >= min_order 500_000, shipBase = 60_000 < min_order 500_000 -> eligible
+        var eligible=new CheckoutCalculator.Voucher("fs",CheckoutCalculator.Scope.FREESHIP,null,
+                CheckoutCalculator.DiscountType.FREESHIP,40_000,500_000,null);
+        when(vouchers.read(buyer,List.of("fs"))).thenReturn(new PreviewVoucherReader.Result(
+                List.of(new PreviewVoucherReader.Entry(eligible,"FS500",1)),List.of()));
+        var okPreview=service.preview(buyer,fsInput,"req",null);
+        var okSummary=(Map<?,?>)okPreview.get("summary");
+        assertEquals(600_000L,okSummary.get("subtotal"));
+        assertEquals(60_000L,okSummary.get("shipping_fee"));
+        assertEquals(40_000L,okSummary.get("freeship_discount"));
+        assertEquals(620_000L,okSummary.get("grand_total"));
+        assertTrue(((List<?>)okPreview.get("warnings")).isEmpty());
+        assertNotNull(okPreview.get("quote_token"));
+
+        // subtotal = 600_000 < min_order 700_000, even when shipBase = 800_000 > min_order -> ineligible
+        var ineligible=new CheckoutCalculator.Voucher("fs",CheckoutCalculator.Scope.FREESHIP,null,
+                CheckoutCalculator.DiscountType.FREESHIP,40_000,700_000,null);
+        when(shipment.quoteDetails(anyString(),anyMap(),anyMap(),anyList(),eq("req"),isNull()))
+                .thenReturn(new ShipmentClient.Quote(400_000,1,3,Instant.now().plusSeconds(1800)));
+        when(vouchers.read(buyer,List.of("fs"))).thenReturn(new PreviewVoucherReader.Result(
+                List.of(new PreviewVoucherReader.Entry(ineligible,"FS700",1)),List.of()));
+        var failPreview=service.preview(buyer,fsInput,"req",null);
+        var failSummary=(Map<?,?>)failPreview.get("summary");
+        assertEquals(0L,failSummary.get("freeship_discount"));
+        assertEquals(1_400_000L,failSummary.get("grand_total"));
+        assertTrue(((List<?>)failPreview.get("warnings")).stream().anyMatch(w->
+                "VOUCHER_NOT_APPLICABLE".equals(((Map<?,?>)w).get("code"))
+                        && "fs".equals(((Map<?,?>)w).get("voucher_id"))
+                        && "FS700".equals(((Map<?,?>)w).get("voucher_code"))));
+
+        // subtotal = 600_000 >= min_order 500_000, shippingFee == 0 -> eligible (no warning), discount is 0
+        when(shipment.quoteDetails(anyString(),anyMap(),anyMap(),anyList(),eq("req"),isNull()))
+                .thenReturn(new ShipmentClient.Quote(0,1,3,Instant.now().plusSeconds(1800)));
+        when(vouchers.read(buyer,List.of("fs"))).thenReturn(new PreviewVoucherReader.Result(
+                List.of(new PreviewVoucherReader.Entry(eligible,"FS500",1)),List.of()));
+        var zeroShipPreview=service.preview(buyer,fsInput,"req",null);
+        var zeroShipSummary=(Map<?,?>)zeroShipPreview.get("summary");
+        assertEquals(0L,zeroShipSummary.get("shipping_fee"));
+        assertEquals(0L,zeroShipSummary.get("freeship_discount"));
+        assertEquals(600_000L,zeroShipSummary.get("grand_total"));
+        assertTrue(((List<?>)zeroShipPreview.get("warnings")).isEmpty());
+    }
 }
