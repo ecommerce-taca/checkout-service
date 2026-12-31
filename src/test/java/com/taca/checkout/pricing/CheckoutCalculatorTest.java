@@ -109,4 +109,84 @@ class CheckoutCalculatorTest {
             assertTrue(o.grandTotal()>o.shippingFee()-o.freeshipDiscount());
         }
     }
+
+    @Test void freeshipMinOrderUsesSubtotalNotShippingFee() {
+        Voucher freeship = voucher("fs1", Scope.FREESHIP, null, DiscountType.FREESHIP, 30_000, 200_000, null);
+
+        // subtotal > minOrder, shipBase < minOrder -> eligible and discounted
+        Result above = calculator.calculate(List.of(shop("a", 300_000, 30_000, 0)), List.of(freeship));
+        assertEquals(30_000, above.freeshipDiscount());
+        assertEquals(300_000, above.grandTotal());
+        assertTrue(above.warnings().isEmpty());
+
+        // subtotal == minOrder (exact boundary), shipBase < minOrder -> eligible
+        Result exact = calculator.calculate(List.of(shop("a", 200_000, 25_000, 0)), List.of(freeship));
+        assertEquals(25_000, exact.freeshipDiscount());
+        assertEquals(200_000, exact.grandTotal());
+        assertTrue(exact.warnings().isEmpty());
+
+        // subtotal < minOrder -> ineligible
+        Result below = calculator.calculate(List.of(shop("a", 199_999, 25_000, 0)), List.of(freeship));
+        assertEquals(0, below.freeshipDiscount());
+        assertEquals(224_999, below.grandTotal());
+        assertEquals(List.of("VOUCHER_NOT_APPLICABLE:fs1"), below.warnings());
+
+        // shipBase > minOrder, subtotal < minOrder -> still ineligible
+        Result highShipLowGoods = calculator.calculate(List.of(shop("a", 150_000, 250_000, 0)), List.of(freeship));
+        assertEquals(0, highShipLowGoods.freeshipDiscount());
+        assertEquals(400_000, highShipLowGoods.grandTotal());
+        assertEquals(List.of("VOUCHER_NOT_APPLICABLE:fs1"), highShipLowGoods.warnings());
+
+        // multi-shop: each shop subtotal < minOrder, combined subtotal >= minOrder -> eligible
+        Result multi = calculator.calculate(
+                List.of(shop("a", 120_000, 20_000, 0), shop("b", 100_000, 20_000, 0)),
+                List.of(freeship));
+        assertEquals(30_000, multi.freeshipDiscount());
+        assertTrue(multi.warnings().isEmpty());
+        assertEquals(15_000, order(multi, "a").freeshipDiscount());
+        assertEquals(15_000, order(multi, "b").freeshipDiscount());
+    }
+
+    @Test void freeshipEdgeCasesZeroShippingBelowValuePercentCapAndShopDiscount() {
+        Voucher fixedShip = voucher("fs-fixed", Scope.FREESHIP, null, DiscountType.FREESHIP, 50_000, 200_000, null);
+
+        // shippingFee == 0 with subtotal >= minOrder -> eligible (no warning), discount is 0
+        Result zeroShip = calculator.calculate(List.of(shop("a", 250_000, 0, 0)), List.of(fixedShip));
+        assertEquals(0, zeroShip.freeshipDiscount());
+        assertEquals(250_000, zeroShip.grandTotal());
+        assertTrue(zeroShip.warnings().isEmpty());
+
+        // shippingFee < voucher value -> discount capped at actual shippingFee
+        Result lowerShip = calculator.calculate(List.of(shop("a", 250_000, 18_000, 0)), List.of(fixedShip));
+        assertEquals(18_000, lowerShip.freeshipDiscount());
+        assertEquals(250_000, lowerShip.grandTotal());
+        assertTrue(lowerShip.warnings().isEmpty());
+
+        // PERCENT freeship with max_discount_amount cap
+        Voucher percentCap = voucher("fs-pct", Scope.FREESHIP, null, DiscountType.PERCENT, 50, 200_000, 20_000L);
+        Result capped = calculator.calculate(List.of(shop("a", 300_000, 60_000, 0)), List.of(percentCap));
+        assertEquals(20_000, capped.freeshipDiscount());
+        assertEquals(340_000, capped.grandTotal());
+        assertTrue(capped.warnings().isEmpty());
+
+        // PERCENT freeship where calculated percent is below max_discount_amount
+        Result uncapped = calculator.calculate(List.of(shop("a", 300_000, 30_000, 0)), List.of(percentCap));
+        assertEquals(15_000, uncapped.freeshipDiscount());
+        assertEquals(315_000, uncapped.grandTotal());
+        assertTrue(uncapped.warnings().isEmpty());
+
+        // FREESHIP minOrder checks gross subtotal (before shop discount), matching BuyerVoucherService,
+        // while PLATFORM minOrder remains based on goods after shop discount
+        Result withShopDiscount = calculator.calculate(
+                List.of(shop("a", 250_000, 30_000, 0)),
+                List.of(
+                        voucher("s1", SHOP, "a", FIXED, 100_000, 200_000, null),
+                        voucher("p1", PLATFORM, null, FIXED, 20_000, 200_000, null),
+                        fixedShip));
+        assertEquals(100_000, order(withShopDiscount, "a").shopDiscount());
+        assertEquals(0, withShopDiscount.platformDiscount());
+        assertEquals(30_000, withShopDiscount.freeshipDiscount());
+        assertEquals(List.of("VOUCHER_NOT_APPLICABLE:p1"), withShopDiscount.warnings());
+        assertEquals(150_000, withShopDiscount.grandTotal());
+    }
 }

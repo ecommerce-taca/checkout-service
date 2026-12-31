@@ -66,7 +66,7 @@ public final class CheckoutCalculator {
         }
 
         Map<String, Long> shopDiscounts = new LinkedHashMap<>(), goodsAfterShop = new LinkedHashMap<>();
-        long platformBase = 0, shipBase = 0;
+        long totalSubtotal = 0, platformBase = 0, shipBase = 0;
         for (String id : byId.keySet()) {
             long subtotal = subtotals.get(id);
             Voucher voucher = shopVouchers.get(id);
@@ -76,6 +76,7 @@ public final class CheckoutCalculator {
             shopDiscounts.put(id, discount);
             long goods = Math.subtractExact(subtotal, discount);
             goodsAfterShop.put(id, goods);
+            totalSubtotal = Math.addExact(totalSubtotal, subtotal);
             platformBase = Math.addExact(platformBase, goods);
             shipBase = Math.addExact(shipBase, shipping.get(id));
         }
@@ -90,9 +91,9 @@ public final class CheckoutCalculator {
             platformAlloc.put(id, amount);
             actualPlatform = Math.addExact(actualPlatform, amount);
         }
-        long requestedFreeship = freeship == null || shipBase < freeship.minOrder() ? 0
+        long requestedFreeship = freeship == null || totalSubtotal < freeship.minOrder() ? 0
                 : discount(freeship, shipBase);
-        if (freeship != null && shipBase < freeship.minOrder()) warnings.add("VOUCHER_NOT_APPLICABLE:" + freeship.voucherId());
+        if (freeship != null && totalSubtotal < freeship.minOrder()) warnings.add("VOUCHER_NOT_APPLICABLE:" + freeship.voucherId());
         Map<String, Long> freeshipAlloc = LargestRemainderAllocator.allocate(requestedFreeship, shipping);
         long total = 0, allocatedPlatformCheck = 0, allocatedFreeshipCheck = 0;
         List<ShopAmount> orders = new ArrayList<>();

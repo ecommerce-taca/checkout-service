@@ -113,13 +113,14 @@ public class VoucherRecalculateService {
         });
     }
     private Map<Allocation,Long> absorbed(List<Order> orders,List<Allocation> allocations,Set<UUID> active) {
-        long goods=0,ship=0;
+        long subtotal=0,goods=0;
         for(var o:orders) if(active.contains(o.id())) {
-            goods=Math.addExact(goods,o.subtotal()-o.shop()); ship=Math.addExact(ship,o.shipping());
+            subtotal=Math.addExact(subtotal,o.subtotal());
+            goods=Math.addExact(goods,o.subtotal()-o.shop());
         }
         Map<Allocation,Long> result=new HashMap<>();
         for(var a:allocations) if(active.contains(a.order()) && !a.scope().equals("SHOP")
-                && (a.scope().equals("FREESHIP")?ship:goods)<a.min()) result.put(a,a.amount());
+                && (a.scope().equals("FREESHIP")?subtotal:goods)<a.min()) result.put(a,a.amount());
         return result;
     }
     private void releaseEvent(UUID group,UUID voucher,Allocation first,List<Order> orders,List<Allocation> shares,Set<UUID> active) {
