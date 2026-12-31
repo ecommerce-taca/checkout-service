@@ -73,8 +73,9 @@ public class VoucherRecalculateService {
                         redemptions.release(group,List.of(voucher));
                         released.add(map("voucher_id",voucher,"code",first.code(),"scope",first.scope()));
                         releaseEvent(group,voucher,first,orders,shares,active);
+                    } else {
+                        db.update("UPDATE voucher_redemptions SET discount_amount=? WHERE checkout_group_id=? AND voucher_id=?",next,gid,encode(voucher));
                     }
-                    db.update("UPDATE voucher_redemptions SET discount_amount=? WHERE checkout_group_id=? AND voucher_id=?",next,gid,encode(voucher));
                 }
                 for(var a:shares) {
                     long was=oldAbs.getOrDefault(a,0L), now=newAbs.getOrDefault(a,0L);

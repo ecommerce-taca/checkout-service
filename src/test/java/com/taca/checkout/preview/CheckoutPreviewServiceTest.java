@@ -53,6 +53,9 @@ class CheckoutPreviewServiceTest {
         var summary=(Map<?,?>)result.get("summary");
         assertEquals(600000L,summary.get("subtotal"));
         assertEquals(60000L,summary.get("shipping_fee"));
+        assertEquals(0L,summary.get("shop_discount"));
+        assertEquals(100000L,summary.get("platform_discount"));
+        assertEquals(0L,summary.get("freeship_discount"));
         assertEquals(100000L,summary.get("discount"));
         assertEquals(560000L,summary.get("grand_total"));
         assertEquals(2,((List<?>)result.get("shops")).size());
