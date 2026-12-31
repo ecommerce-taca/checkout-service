@@ -116,7 +116,7 @@ public class BuyerVoucherService {
         for (var item:cart.items()) if (!voucher.get("scope").equals("SHOP") || item.shopId().equals(voucher.get("shop_id"))) base=Math.addExact(base,item.lineTotal());
         if (base==0) return new Eligibility(false,"SCOPE_MISMATCH",0L);
         if (base<(Long)voucher.get("min_order")) return new Eligibility(false,"MIN_ORDER_NOT_MET",0L);
-        if (voucher.get("scope").equals("FREESHIP")) throw new CheckoutException("CHECKOUT_DEPENDENCY_UNAVAILABLE",HttpStatus.SERVICE_UNAVAILABLE,"Shipment quote required");
+        if (voucher.get("scope").equals("FREESHIP")) return new Eligibility(true,null,null);
         long discount=voucher.get("discount_type").equals("PERCENT")?
                 BigInteger.valueOf(base).multiply(BigInteger.valueOf((Long)voucher.get("value"))).divide(BigInteger.valueOf(100)).longValueExact():
                 Math.min(base,(Long)voucher.get("value"));

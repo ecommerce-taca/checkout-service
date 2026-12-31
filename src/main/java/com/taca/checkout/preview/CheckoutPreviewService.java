@@ -139,7 +139,7 @@ public class CheckoutPreviewService {
         snapshot.put("voucher_ids",input.voucherIds()==null?List.of():input.voucherIds().stream().sorted().toList());
         snapshot.put("blocked",blocked);
         List<Map<String,Object>> shops=new ArrayList<>();
-        long subtotal=0,shipping=0,discount=0,tax=0,total=0;
+        long subtotal=0,shipping=0,discount=0,shopDiscount=0,platformDiscount=0,freeshipDiscount=0,tax=0,total=0;
         if (!priceShops.isEmpty()) {
             var calculated=calculator.calculate(priceShops,voucherResult.entries().stream().map(PreviewVoucherReader.Entry::voucher).toList());
             for (String warning:calculated.warnings()) {
@@ -153,15 +153,24 @@ public class CheckoutPreviewService {
                 String name=products.get((String)items.getFirst().get("item_id")).shopName();
                 shops.add(map("shop_id",amount.shopId(),"shop_name",name,"cod_enabled",codEnabledByShop.get(amount.shopId()),
                         "items",items,"subtotal",amount.subtotal(),
-                        "shipping_fee",amount.shippingFee(),"discount",Math.addExact(amount.discount(),amount.freeshipDiscount()),
+                        "shipping_fee",amount.shippingFee(),
+                        "shop_discount",amount.shopDiscount(),
+                        "platform_discount",amount.platformDiscount(),
+                        "freeship_discount",amount.freeshipDiscount(),
+                        "discount",Math.addExact(amount.discount(),amount.freeshipDiscount()),
                         "tax",amount.tax(),"shop_total",amount.grandTotal()));
                 subtotal=Math.addExact(subtotal,amount.subtotal()); shipping=Math.addExact(shipping,amount.shippingFee());
+                shopDiscount=Math.addExact(shopDiscount,amount.shopDiscount());
+                platformDiscount=Math.addExact(platformDiscount,amount.platformDiscount());
+                freeshipDiscount=Math.addExact(freeshipDiscount,amount.freeshipDiscount());
                 discount=Math.addExact(discount,Math.addExact(amount.discount(),amount.freeshipDiscount()));
                 tax=Math.addExact(tax,amount.tax()); total=Math.addExact(total,amount.grandTotal());
             }
         }
-        var summary=map("subtotal",subtotal,"shipping_fee",shipping,"discount",discount,"tax",tax,"grand_total",total,"currency","VND");
-        snapshot.put("summary",summary);
+        var summary=map("subtotal",subtotal,"shipping_fee",shipping,
+                "shop_discount",shopDiscount,"platform_discount",platformDiscount,"freeship_discount",freeshipDiscount,
+                "discount",discount,"tax",tax,"grand_total",total,"currency","VND");
+        snapshot.put("summary",map("subtotal",subtotal,"shipping_fee",shipping,"discount",discount,"tax",tax,"grand_total",total,"currency","VND"));
         return new Prepared(map("shops",shops,"summary",summary,"warnings",warnings),snapshot,expiry,blocked);
     }
 

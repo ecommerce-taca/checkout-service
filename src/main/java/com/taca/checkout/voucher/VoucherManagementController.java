@@ -33,7 +33,7 @@ public class VoucherManagementController {
     @GetMapping("/seller/vouchers")
     public Map<String,Object> sellerList(@RequestParam(required=false) String status,@RequestParam(required=false) String code,
             @RequestParam(defaultValue="1") int page,@RequestParam(defaultValue="20") int size,HttpServletRequest request) {
-        return envelope(service.listManaged(shop(seller(request)),false,status,code,null,page,size),request);
+        return pagedEnvelope(service.listManagedPage(shop(seller(request)),false,status,code,null,page,size),page,size,request);
     }
     @PutMapping("/seller/vouchers/{id}")
     public Map<String,Object> sellerUpdate(@PathVariable UUID id,@RequestBody Map<String,Object> body,HttpServletRequest request) {
@@ -53,7 +53,7 @@ public class VoucherManagementController {
             @RequestParam(required=false) String scope,@RequestParam(defaultValue="1") int page,
             @RequestParam(defaultValue="20") int size,HttpServletRequest request) {
         admin(request,false);
-        return envelope(service.listManaged(null,true,status,code,scope,page,size),request);
+        return pagedEnvelope(service.listManagedPage(null,true,status,code,scope,page,size),page,size,request);
     }
     @PutMapping("/admin/vouchers/{id}")
     public Map<String,Object> adminUpdate(@PathVariable UUID id,@RequestBody Map<String,Object> body,HttpServletRequest request) {
@@ -91,6 +91,14 @@ public class VoucherManagementController {
         catch (ArithmeticException e) { throw new CheckoutException("CHECKOUT_INVALID_INPUT",HttpStatus.BAD_REQUEST,"Invalid version"); }
     }
     private static CheckoutException forbidden() { return new CheckoutException("CHECKOUT_FORBIDDEN",HttpStatus.FORBIDDEN,"Forbidden"); }
+    private static Map<String,Object> pagedEnvelope(VoucherManagementService.ManagedPage result,int page,int size,HttpServletRequest request) {
+        Map<String,Object> response=envelope(result.data(),request);
+        @SuppressWarnings("unchecked") Map<String,Object> meta=(Map<String,Object>)response.get("meta");
+        meta.put("page",page); meta.put("size",size); meta.put("total",result.total());
+        meta.put("total_pages",result.total()==0?1:(result.total()+size-1)/size);
+        if (result.extraMeta()!=null) meta.putAll(result.extraMeta());
+        return response;
+    }
     private static Map<String,Object> envelope(Object data,HttpServletRequest request) {
         Map<String,Object> meta=new LinkedHashMap<>(); meta.put("request_id",request.getAttribute("checkout.request_id"));
         Map<String,Object> response=new LinkedHashMap<>(); response.put("data",data); response.put("meta",meta); return response;

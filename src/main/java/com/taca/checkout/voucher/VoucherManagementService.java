@@ -73,16 +73,46 @@ public class VoucherManagementService {
     }
 
     public List<Map<String,Object>> listManaged(UUID shop,boolean admin,String status,String code,String scope,int page,int size) {
+        return listManagedPage(shop,admin,status,code,scope,page,size).data();
+    }
+
+    public ManagedPage listManagedPage(UUID shop,boolean admin,String status,String code,String scope,int page,int size) {
         if (page<1 || size<1 || size>100) throw error("CHECKOUT_INVALID_INPUT",HttpStatus.BAD_REQUEST);
-        StringBuilder sql=new StringBuilder("SELECT * FROM vouchers WHERE ");
+        if (status!=null && !List.of("DRAFT","ACTIVE","INACTIVE","EXPIRED","ARCHIVED").contains(status))
+            throw error("CHECKOUT_INVALID_INPUT",HttpStatus.BAD_REQUEST);
+        if (scope!=null && !(admin ? List.of("PLATFORM","FREESHIP").contains(scope) : "SHOP".equals(scope)))
+            throw error("CHECKOUT_INVALID_INPUT",HttpStatus.BAD_REQUEST);
+        StringBuilder where=new StringBuilder();
         List<Object> args=new ArrayList<>();
-        if (admin) sql.append("scope IN ('PLATFORM','FREESHIP')");
-        else { sql.append("scope='SHOP' AND shop_id=?"); args.add(UuidBinary.encode(shop)); }
-        if (status!=null) { sql.append(" AND status=?"); args.add(status); }
-        if (code!=null) { sql.append(" AND code=?"); args.add(code.trim().toUpperCase(Locale.ROOT)); }
-        if (scope!=null) { sql.append(" AND scope=?"); args.add(scope); }
-        sql.append(" ORDER BY created_at DESC,id LIMIT ? OFFSET ?"); args.add(size); args.add(Math.multiplyExact(page-1,size));
-        return jdbc.query(sql.toString(),(rs,n)->row(rs),args.toArray());
+        if (admin) where.append("scope IN ('PLATFORM','FREESHIP')");
+        else { where.append("scope='SHOP' AND shop_id=?"); args.add(UuidBinary.encode(shop)); }
+        if ("ACTIVE".equals(status)) { where.append(" AND status='ACTIVE' AND expires_at>NOW(6)"); }
+        else if ("EXPIRED".equals(status)) { where.append(" AND (status='EXPIRED' OR (status='ACTIVE' AND expires_at<=NOW(6)))"); }
+        else if (status!=null) { where.append(" AND status=?"); args.add(status); }
+        if (code!=null && !code.isBlank()) { where.append(" AND code=?"); args.add(code.trim().toUpperCase(Locale.ROOT)); }
+        if (scope!=null) { where.append(" AND scope=?"); args.add(scope); }
+        Integer totalBox=jdbc.queryForObject("SELECT COUNT(*) FROM vouchers WHERE "+where,Integer.class,args.toArray());
+        int total=totalBox==null?0:totalBox;
+        List<Object> pageArgs=new ArrayList<>(args);
+        pageArgs.add(size); pageArgs.add(Math.multiplyExact(page-1,size));
+        List<Map<String,Object>> rows=jdbc.query("SELECT * FROM vouchers WHERE "+where+" ORDER BY created_at DESC,id LIMIT ? OFFSET ?",
+                (rs,n)->row(rs),pageArgs.toArray());
+        Map<String,Object> extra=new LinkedHashMap<>();
+        if (admin) {
+            Integer activeCount=jdbc.queryForObject("SELECT COUNT(*) FROM vouchers WHERE scope IN ('PLATFORM','FREESHIP') AND status='ACTIVE' AND expires_at>NOW(6)",Integer.class);
+            Integer freeshipCount=jdbc.queryForObject("SELECT COUNT(*) FROM vouchers WHERE scope='FREESHIP' AND status='ACTIVE' AND expires_at>NOW(6)",Integer.class);
+            Long totalRedemptions=jdbc.queryForObject("SELECT COALESCE(SUM(used_count),0) FROM vouchers WHERE scope IN ('PLATFORM','FREESHIP')",Long.class);
+            Long reservedCount=jdbc.queryForObject("SELECT COUNT(*) FROM voucher_redemptions WHERE scope IN ('PLATFORM','FREESHIP') AND status='HELD'",Long.class);
+            Long redeemedCount=jdbc.queryForObject("SELECT COUNT(*) FROM voucher_redemptions WHERE scope IN ('PLATFORM','FREESHIP') AND status='REDEEMED'",Long.class);
+            Long releasedCount=jdbc.queryForObject("SELECT COUNT(*) FROM voucher_redemptions WHERE scope IN ('PLATFORM','FREESHIP') AND status='RELEASED'",Long.class);
+            extra.put("active_count",activeCount==null?0:activeCount);
+            extra.put("freeship_count",freeshipCount==null?0:freeshipCount);
+            extra.put("total_redemptions",totalRedemptions==null?0L:totalRedemptions);
+            extra.put("reserved_count",reservedCount==null?0L:reservedCount);
+            extra.put("redeemed_count",redeemedCount==null?0L:redeemedCount);
+            extra.put("released_count",releasedCount==null?0L:releasedCount);
+        }
+        return new ManagedPage(rows,total,extra);
     }
 
     static Map<String,Object> row(java.sql.ResultSet rs) throws java.sql.SQLException {
@@ -92,10 +122,18 @@ public class VoucherManagementService {
         byte[] shop=rs.getBytes("shop_id"); row.put("shop_id",shop==null?null:UuidBinary.decode(shop).toString());
         row.put("title",rs.getString("title")); row.put("discount_type",rs.getString("discount_type"));
         row.put("value",rs.getLong("value")); row.put("max_discount_amount",rs.getObject("max_discount_amount"));
-        row.put("min_order",rs.getLong("min_order")); row.put("usage_limit",rs.getObject("usage_limit"));
-        row.put("used_count",rs.getInt("used_count")); row.put("starts_at",rs.getTimestamp("starts_at").toInstant().toString());
-        row.put("expires_at",rs.getTimestamp("expires_at").toInstant().toString());
-        row.put("status",rs.getString("status")); row.put("version",rs.getLong("version"));
+        Instant expiresAt=rs.getTimestamp("expires_at").toInstant();
+        String dbStatus=rs.getString("status");
+        Object limitObj=rs.getObject("usage_limit");
+        int usedCount=rs.getInt("used_count");
+        row.put("min_order",rs.getLong("min_order")); row.put("usage_limit",limitObj);
+        row.put("used_count",usedCount);
+        row.put("remaining_usage",limitObj==null?null:Math.max(0,((Number)limitObj).intValue()-usedCount));
+        row.put("starts_at",rs.getTimestamp("starts_at").toInstant().toString());
+        row.put("expires_at",expiresAt.toString());
+        row.put("status",dbStatus);
+        row.put("effective_status","ACTIVE".equals(dbStatus) && !expiresAt.isAfter(Instant.now())?"EXPIRED":dbStatus);
+        row.put("version",rs.getLong("version"));
         return row;
     }
 
@@ -136,5 +174,6 @@ public class VoucherManagementService {
         return value;
     }
     private static CheckoutException error(String code,HttpStatus status) { return new CheckoutException(code,status,code); }
+    public record ManagedPage(List<Map<String,Object>> data,int total,Map<String,Object> extraMeta) {}
     private record Input(String code,String scope,String type,String title,long value,Long max,long minimum,Integer limit,Instant starts,Instant expires) {}
 }
