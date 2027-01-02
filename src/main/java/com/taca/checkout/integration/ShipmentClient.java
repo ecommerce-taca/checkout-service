@@ -33,7 +33,42 @@ public class ShipmentClient {
             data=http.post("/api/v1/internal/shipping/quote",Map.of(
                     "from_shop_id",shopId,"from_address_snapshot",from,"to_address_snapshot",to,"items",items,"carrier",carrier),
                     null,requestId,traceparent);
-        } catch (UpstreamHttp.UpstreamFailure e) { throw unavailable(); }
+        } catch (UpstreamHttp.UpstreamFailure e) {
+            if ("SHIPMENT_PARCEL_DATA_MISSING".equals(e.code())) {
+                throw new CheckoutException("CHECKOUT_PARCEL_DATA_MISSING", HttpStatus.CONFLICT,
+                        "Parcel weight or dimensions are missing for shipping quote");
+            }
+            if ("SHIPMENT_CARRIER_UNAVAILABLE".equals(e.code())) {
+                throw new CheckoutException("CHECKOUT_CARRIER_UNAVAILABLE", HttpStatus.SERVICE_UNAVAILABLE,
+                        "Shipping carrier is unavailable");
+            }
+            if ("SHIPMENT_INVALID_INPUT".equals(e.code())) {
+                throw new CheckoutException("CHECKOUT_INVALID_INPUT", HttpStatus.BAD_REQUEST,
+                        "Invalid shipping quote input");
+            }
+            throw unavailable();
+        }
+        if (Boolean.FALSE.equals(data.get("available"))) {
+            String reason = data.get("unavailable_reason") instanceof String s ? s.trim() : "";
+            if ("PARCEL_DATA_MISSING".equals(reason)) {
+                Map<String, Object> details = new java.util.LinkedHashMap<>();
+                details.put("unavailable_reason", reason);
+                putSkuIdList(data, "missing_sku_ids", details);
+                putSkuIdList(data, "missing_actual_weight_sku_ids", details);
+                putSkuIdList(data, "missing_dimensions_sku_ids", details);
+                throw new CheckoutException("CHECKOUT_PARCEL_DATA_MISSING", HttpStatus.CONFLICT,
+                        "Parcel weight or dimensions are missing for shipping quote", details);
+            }
+            if ("ADAPTER_NOT_CONFIGURED".equals(reason)) {
+                throw new CheckoutException("CHECKOUT_CARRIER_NOT_CONFIGURED", HttpStatus.SERVICE_UNAVAILABLE,
+                        "Shipping carrier adapter is not configured");
+            }
+            if ("CARRIER_UNAVAILABLE".equals(reason)) {
+                throw new CheckoutException("CHECKOUT_CARRIER_UNAVAILABLE", HttpStatus.SERVICE_UNAVAILABLE,
+                        "Shipping carrier is unavailable");
+            }
+            throw unavailable();
+        }
         if (!(data.get("fee") instanceof Number number)||!"VND".equals(data.get("currency"))) throw unavailable();
         try {
             long fee=new java.math.BigDecimal(number.toString()).longValueExact();
@@ -48,6 +83,16 @@ public class ShipmentClient {
             }
             return new Quote(fee,min,max,expires);
         } catch (RuntimeException e) { throw unavailable(); }
+    }
+    private static void putSkuIdList(Map<String, Object> source, String field, Map<String, Object> target) {
+        if (source.get(field) instanceof List<?> rawList) {
+            List<String> skuIds = rawList.stream()
+                    .filter(v -> v instanceof String s && !s.isBlank())
+                    .map(v -> ((String) v).trim())
+                    .distinct()
+                    .toList();
+            if (!skuIds.isEmpty()) target.put(field, skuIds);
+        }
     }
     public record Quote(long fee,Integer minDays,Integer maxDays,Instant expiresAt) {}
     private static CheckoutException unavailable() { return new CheckoutException("CHECKOUT_DEPENDENCY_UNAVAILABLE",HttpStatus.SERVICE_UNAVAILABLE,"Shipping quote unavailable"); }

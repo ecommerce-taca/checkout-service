@@ -57,6 +57,11 @@ public class SagaRecoveryWorker {
             fenceOrFinish(group,reservations,deadline,request,"CHECKOUT_RESERVATION_EXPIRED");
             return;
         }
+        if(hasReleaseIntent(group.steps())) {
+            String reason=group.orderBody()==null?"CHECKOUT_STOCK_UNAVAILABLE":"CHECKOUT_DEPENDENCY_UNAVAILABLE";
+            fenceOrFinish(group,reservations,deadline,request,reason);
+            return;
+        }
         try {
             if(group.orderBody()==null) {
                 for(var child:plan.children()) {
@@ -92,6 +97,8 @@ public class SagaRecoveryWorker {
         recovery.renew(group.id(),group.owner());
         var fence=orders.abort(group.id().toString(),request,null);
         if("CREATED".equals(fence.get("status"))) {
+            if(hasReleaseIntent(group.steps()))
+                throw new IllegalStateException("Release already initiated for created checkout group "+group.id());
             String stored=recovery.load(group.id(),group.owner()).orderBody();
             if(stored==null) throw new IllegalStateException("Missing order intent");
             @SuppressWarnings("unchecked") Map<String,Object> body=json.readValue(stored,Map.class);
@@ -99,6 +106,8 @@ public class SagaRecoveryWorker {
         }
         if(!"ABORTED".equals(fence.get("status"))) throw new IllegalStateException("Unknown fence");
         for(String rid:reservations.values()) {
+            var releaseStep=group.steps().get("release-"+rid);
+            if(releaseStep!=null && "DONE".equals(releaseStep.get("state"))) continue;
             recovery.renew(group.id(),group.owner());
             store.releaseIntent(group.id(),rid);
             var result=inventory.release(rid,"CHECKOUT_FAILED",request,null);
@@ -118,5 +127,8 @@ public class SagaRecoveryWorker {
             recovery.assertOwner(group.id(),group.owner());
             store.complete(group.id(),group.buyer(),group.context().plan(),group.context().snapshot(),reservations,result);
         });
+    }
+    private static boolean hasReleaseIntent(Map<String,Map<String,Object>> steps) {
+        return steps.keySet().stream().anyMatch(key->key.startsWith("release-"));
     }
 }

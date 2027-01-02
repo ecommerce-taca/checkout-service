@@ -273,4 +273,86 @@ class CheckoutPreviewServiceTest {
         assertEquals(sumNet,planNetShip);
         assertEquals(sumTotal,planGrandTotal);
     }
+
+    @Test void shippingDimensionsPropagateToQuoteTokenAndOrderPlan() {
+        var dimInput=new CheckoutPreviewService.Request("cart",List.of("i1","i2"),address,List.of());
+        when(vouchers.read(buyer,List.of())).thenReturn(new PreviewVoucherReader.Result(List.of(),List.of()));
+        when(catalog.product("p1","s1",a,"req",null)).thenReturn(
+                new CatalogClient.Product("p1","s1",a,"A","Item A","A",100000,1000,"",600,250,200,120));
+        when(catalog.product("p2","s2",b,"req",null)).thenReturn(
+                new CatalogClient.Product("p2","s2",b,"B","Item B","B",400000,500,"",0,null,null,null));
+
+        var preview=service.preview(buyer,dimInput,"req",null);
+        String token=(String)preview.get("quote_token");
+        @SuppressWarnings("unchecked")
+        var itemsCaptor=org.mockito.ArgumentCaptor.forClass(List.class);
+        verify(shipment).quoteDetails(eq(a),anyMap(),anyMap(),itemsCaptor.capture(),eq("req"),isNull());
+        @SuppressWarnings("unchecked")
+        Map<String,Object> quotedA=((List<Map<String,Object>>)itemsCaptor.getValue()).getFirst();
+        assertEquals(600,quotedA.get("weight_gram"));
+        assertEquals(250,quotedA.get("length_mm"));
+        assertEquals(200,quotedA.get("width_mm"));
+        assertEquals(120,quotedA.get("height_mm"));
+
+        var prepared=service.verifyForPlace(buyer,dimInput,token,"req",null);
+        var plan=com.taca.checkout.saga.CheckoutPlan.from(buyer,"VNPAY",prepared);
+        var childA=plan.children().stream().filter(c->a.equals(c.shopId())).findFirst().orElseThrow();
+        var childB=plan.children().stream().filter(c->b.equals(c.shopId())).findFirst().orElseThrow();
+        assertEquals(600,childA.items().getFirst().get("weight_gram"));
+        assertEquals(250,childA.items().getFirst().get("length_mm"));
+        assertEquals(0,childB.items().getFirst().get("weight_gram"));
+        assertFalse(childB.items().getFirst().containsKey("length_mm"));
+
+        // Changing product weight after preview invalidates quote_token before place
+        when(catalog.product("p1","s1",a,"req",null)).thenReturn(
+                new CatalogClient.Product("p1","s1",a,"A","Item A","A",100000,1000,"",900,250,200,120));
+        assertEquals("CHECKOUT_PRICE_CHANGED",assertThrows(CheckoutException.class,
+                ()->service.verifyForPlace(buyer,dimInput,token,"req",null)).code());
+    }
+
+    @Test void missingParcelDataBlocksOnlyAffectedShopWithoutMaskingValidShopOrGuessingSkus() {
+        var dimInput=new CheckoutPreviewService.Request("cart",List.of("i1","i2"),address,List.of());
+        when(vouchers.read(buyer,List.of())).thenReturn(new PreviewVoucherReader.Result(List.of(),List.of()));
+        when(shipment.quoteDetails(eq(a),anyMap(),anyMap(),anyList(),eq("req"),isNull()))
+                .thenThrow(new CheckoutException("CHECKOUT_PARCEL_DATA_MISSING",
+                        org.springframework.http.HttpStatus.CONFLICT,
+                        "Parcel data missing",
+                        Map.of("unavailable_reason","PARCEL_DATA_MISSING","missing_sku_ids",List.of("s1"))));
+        when(shipment.quoteDetails(eq(b),anyMap(),anyMap(),anyList(),eq("req"),isNull()))
+                .thenReturn(new ShipmentClient.Quote(25_000,1,3,Instant.now().plusSeconds(1800)));
+
+        var preview=service.preview(buyer,dimInput,"req",null);
+        @SuppressWarnings("unchecked") var shops=(List<Map<String,Object>>)preview.get("shops");
+        @SuppressWarnings("unchecked") var warnings=(List<Map<String,Object>>)preview.get("warnings");
+        assertEquals(1,shops.size());
+        assertEquals(b,shops.getFirst().get("shop_id"));
+        assertFalse(preview.containsKey("quote_token"));
+        assertTrue(warnings.stream().anyMatch(w->"PARCEL_DATA_MISSING".equals(w.get("code"))
+                && a.equals(w.get("shop_id")) && "i1".equals(w.get("item_id")) && "s1".equals(w.get("sku_id"))));
+        assertThrows(CheckoutException.class,()->service.verifyForPlace(buyer,dimInput,"any-token","req",null));
+
+        // When shipment provides split missing lists, emit exact missing_fields per SKU
+        when(shipment.quoteDetails(eq(a),anyMap(),anyMap(),anyList(),eq("req"),isNull()))
+                .thenThrow(new CheckoutException("CHECKOUT_PARCEL_DATA_MISSING",
+                        org.springframework.http.HttpStatus.CONFLICT,
+                        "Parcel data missing",
+                        Map.of("unavailable_reason","PARCEL_DATA_MISSING",
+                                "missing_dimensions_sku_ids",List.of("s1"))));
+        var splitWarn=service.preview(buyer,dimInput,"req",null);
+        @SuppressWarnings("unchecked") var splitWarnings=(List<Map<String,Object>>)splitWarn.get("warnings");
+        assertTrue(splitWarnings.stream().anyMatch(w->"PARCEL_DATA_MISSING".equals(w.get("code"))
+                && a.equals(w.get("shop_id")) && "s1".equals(w.get("sku_id"))
+                && List.of("DIMENSIONS").equals(w.get("missing_fields"))));
+
+        // When shipment omits missing_sku_ids, emit shop-level warning without guessing SKU/item IDs
+        when(shipment.quoteDetails(eq(a),anyMap(),anyMap(),anyList(),eq("req"),isNull()))
+                .thenThrow(new CheckoutException("CHECKOUT_PARCEL_DATA_MISSING",
+                        org.springframework.http.HttpStatus.CONFLICT,
+                        "Parcel data missing",
+                        Map.of("unavailable_reason","PARCEL_DATA_MISSING")));
+        var shopLevel=service.preview(buyer,dimInput,"req",null);
+        @SuppressWarnings("unchecked") var shopWarnings=(List<Map<String,Object>>)shopLevel.get("warnings");
+        assertTrue(shopWarnings.stream().anyMatch(w->"PARCEL_DATA_MISSING".equals(w.get("code"))
+                && a.equals(w.get("shop_id")) && !w.containsKey("sku_id") && !w.containsKey("item_id")));
+    }
 }

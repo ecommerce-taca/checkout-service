@@ -48,11 +48,14 @@ public record CheckoutPlan(List<Child> children, Map<UUID,Long> discounts, Map<U
             Map<String,Long> stockQuantities=new TreeMap<>();
             for (var line:amount.items()) {
                 var item=byItem.get(line.itemId());
-                orderItems.add(map("order_item_id",UuidV7.generate().toString(),"product_id",item.get("product_id"),
+                Map<String,Object> orderItem=map("order_item_id",UuidV7.generate().toString(),"product_id",item.get("product_id"),
                         "sku_id",item.get("sku_id"),"title_snapshot",item.get("title"),
                         "variant_label_snapshot",item.get("variant"),"seller_sku_snapshot",item.get("seller_sku"),
                         "unit_price",item.get("price"),"quantity",item.get("quantity"),"line_total",line.lineTotal(),
-                        "tax_rate_bps",line.taxRateBps(),"tax_amount",line.taxAmount(),"discount_allocated",line.discountAllocated()));
+                        "tax_rate_bps",line.taxRateBps(),"tax_amount",line.taxAmount(),"discount_allocated",line.discountAllocated());
+                for (String dim:List.of("weight_gram","length_mm","width_mm","height_mm"))
+                    if (item.get(dim)!=null) orderItem.put(dim,item.get(dim));
+                orderItems.add(orderItem);
                 stockQuantities.merge((String)item.get("sku_id"),num(item,"quantity"),Math::addExact);
             }
             List<Map<String,Object>> stock=stockQuantities.entrySet().stream()
