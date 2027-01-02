@@ -18,6 +18,7 @@ public class ShipmentClient {
                           @Value("${checkout.environment:local}") String environment) {
         http=new UpstreamHttp(url,token); this.carrier=carrier; this.environment=environment;
     }
+    public String carrier() { return carrier; }
     public long quote(String shopId,Map<String,Object> from,Map<String,Object> to,List<Map<String,Object>> items,String requestId,String traceparent) {
         return quoteDetails(shopId,from,to,items,requestId,traceparent).fee();
     }

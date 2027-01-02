@@ -97,6 +97,7 @@ public class CheckoutPreviewService {
         List<CheckoutCalculator.Shop> priceShops=new ArrayList<>();
         Map<String,List<Map<String,Object>>> displayItems=new TreeMap<>();
         Map<String,Boolean> codEnabledByShop=new HashMap<>();
+        Map<String,ShipmentClient.Quote> quoteByShop=new HashMap<>();
         List<Map<String,Object>> boundShops=new ArrayList<>();
         Instant expiry=null;
         for (var group:grouped.entrySet()) {
@@ -120,6 +121,7 @@ public class CheckoutPreviewService {
                         "available_qty",stock.get(item.skuId()).availableQty()));
             }
             var quote=shipment.quoteDetails(shop,pickup.addressSnapshot(),address.addressSnapshot(),shippingItems,request,trace);
+            quoteByShop.put(shop,quote);
             expiry=expiry==null || quote.expiresAt().isBefore(expiry)?quote.expiresAt():expiry;
             priceShops.add(new CheckoutCalculator.Shop(shop,quote.fee(),lines));
             displayItems.put(shop,shown);
@@ -151,14 +153,21 @@ public class CheckoutPreviewService {
             for (var amount:calculated.orders()) {
                 var items=displayItems.get(amount.shopId());
                 String name=products.get((String)items.getFirst().get("item_id")).shopName();
+                var shopQuote=quoteByShop.get(amount.shopId());
+                Object estimate=shopQuote==null || shopQuote.minDays()==null?null
+                        :map("min_days",shopQuote.minDays(),"max_days",shopQuote.maxDays());
+                long netShipping=Math.subtractExact(amount.shippingFee(),amount.freeshipDiscount());
                 shops.add(map("shop_id",amount.shopId(),"shop_name",name,"cod_enabled",codEnabledByShop.get(amount.shopId()),
+                        "carrier",shipment.carrier(),"estimate",estimate,
                         "items",items,"subtotal",amount.subtotal(),
                         "shipping_fee",amount.shippingFee(),
+                        "gross_shipping_fee",amount.shippingFee(),
+                        "net_shipping_fee",netShipping,
                         "shop_discount",amount.shopDiscount(),
                         "platform_discount",amount.platformDiscount(),
                         "freeship_discount",amount.freeshipDiscount(),
                         "discount",Math.addExact(amount.discount(),amount.freeshipDiscount()),
-                        "tax",amount.tax(),"shop_total",amount.grandTotal()));
+                        "tax",amount.tax(),"shop_total",amount.grandTotal(),"grand_total",amount.grandTotal()));
                 subtotal=Math.addExact(subtotal,amount.subtotal()); shipping=Math.addExact(shipping,amount.shippingFee());
                 shopDiscount=Math.addExact(shopDiscount,amount.shopDiscount());
                 platformDiscount=Math.addExact(platformDiscount,amount.platformDiscount());
@@ -167,7 +176,9 @@ public class CheckoutPreviewService {
                 tax=Math.addExact(tax,amount.tax()); total=Math.addExact(total,amount.grandTotal());
             }
         }
+        long netTotalShipping=Math.subtractExact(shipping,freeshipDiscount);
         var summary=map("subtotal",subtotal,"shipping_fee",shipping,
+                "gross_shipping_fee",shipping,"net_shipping_fee",netTotalShipping,"total_shipping_fee",netTotalShipping,
                 "shop_discount",shopDiscount,"platform_discount",platformDiscount,"freeship_discount",freeshipDiscount,
                 "discount",discount,"tax",tax,"grand_total",total,"currency","VND");
         snapshot.put("summary",map("subtotal",subtotal,"shipping_fee",shipping,"discount",discount,"tax",tax,"grand_total",total,"currency","VND"));
