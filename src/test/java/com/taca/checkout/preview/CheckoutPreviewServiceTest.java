@@ -59,6 +59,7 @@ class CheckoutPreviewServiceTest {
         assertEquals(100000L,summary.get("discount"));
         assertEquals(560000L,summary.get("grand_total"));
         assertEquals(2,((List<?>)result.get("shops")).size());
+        assertEquals(Boolean.FALSE,result.get("blocked"));
         String token=(String)result.get("quote_token");
         assertNotNull(token);
         assertNotNull(result.get("expires_at"));
@@ -122,8 +123,40 @@ class CheckoutPreviewServiceTest {
                 "CHECKOUT_PRODUCT_UNAVAILABLE",org.springframework.http.HttpStatus.CONFLICT,"Product unavailable"));
         var result=service.preview(buyer,input,"req",null);
         assertTrue(((List<?>)result.get("warnings")).stream().anyMatch(w->"ITEM_UNAVAILABLE".equals(((Map<?,?>)w).get("code"))));
+        assertEquals(Boolean.TRUE,result.get("blocked"));
         assertFalse(result.containsKey("quote_token"));
         assertFalse(result.containsKey("expires_at"));
+    }
+
+    @Test void allItemsUnavailableReturnsBlockedTrueEmptyShopsAndNoQuoteToken() {
+        when(catalog.product("p1","s1",a,"req",null)).thenThrow(new CheckoutException(
+                "CHECKOUT_PRODUCT_UNAVAILABLE",org.springframework.http.HttpStatus.CONFLICT,"Product unavailable"));
+        when(catalog.product("p2","s2",b,"req",null)).thenThrow(new CheckoutException(
+                "CHECKOUT_PRODUCT_UNAVAILABLE",org.springframework.http.HttpStatus.CONFLICT,"Product unavailable"));
+        var result=service.preview(buyer,input,"req",null);
+        assertEquals(Boolean.TRUE,result.get("blocked"));
+        assertTrue(((List<?>)result.get("shops")).isEmpty());
+        assertFalse(result.containsKey("quote_token"));
+        assertFalse(result.containsKey("expires_at"));
+        @SuppressWarnings("unchecked") var warnings=(List<Map<String,Object>>)result.get("warnings");
+        assertTrue(warnings.stream().anyMatch(w->"ITEM_UNAVAILABLE".equals(w.get("code")) && "i1".equals(w.get("item_id"))));
+        assertTrue(warnings.stream().anyMatch(w->"ITEM_UNAVAILABLE".equals(w.get("code")) && "i2".equals(w.get("item_id"))));
+    }
+
+    @Test void shopWarehouseMissingEmitsDistinctWarningAndBlocksQuote() {
+        when(auth.pickup(eq(shopA),eq("req"),isNull())).thenThrow(new CheckoutException(
+                "CHECKOUT_SHOP_WAREHOUSE_MISSING",org.springframework.http.HttpStatus.CONFLICT,"Shop warehouse missing"));
+        var result=service.preview(buyer,input,"req",null);
+        assertEquals(Boolean.TRUE,result.get("blocked"));
+        assertFalse(result.containsKey("quote_token"));
+        assertFalse(result.containsKey("expires_at"));
+        @SuppressWarnings("unchecked") var warnings=(List<Map<String,Object>>)result.get("warnings");
+        assertTrue(warnings.stream().anyMatch(w->"SHOP_WAREHOUSE_MISSING".equals(w.get("code"))
+                && a.equals(w.get("shop_id")) && "i1".equals(w.get("item_id"))));
+        assertFalse(warnings.stream().anyMatch(w->"ITEM_UNAVAILABLE".equals(w.get("code"))));
+        @SuppressWarnings("unchecked") var shops=(List<Map<String,Object>>)result.get("shops");
+        assertEquals(1,shops.size());
+        assertEquals(b,shops.getFirst().get("shop_id"));
     }
 
     @Test void placeRejectsEmptyCartBeforeOtherDependencies() {

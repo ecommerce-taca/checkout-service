@@ -107,7 +107,7 @@ public class CheckoutPreviewService {
             try { pickup=auth.pickup(UUID.fromString(shop),request,trace); }
             catch (CheckoutException e) {
                 if (!e.code().equals("CHECKOUT_SHOP_WAREHOUSE_MISSING")) throw e;
-                for (var item:group.getValue()) warnings.add(map("code","ITEM_UNAVAILABLE","item_id",item.itemId()));
+                for (var item:group.getValue()) warnings.add(map("code","SHOP_WAREHOUSE_MISSING","shop_id",shop,"item_id",item.itemId()));
                 blocked=true; continue;
             }
             List<Map<String,Object>> shippingItems=new ArrayList<>(), shown=new ArrayList<>();
@@ -226,7 +226,7 @@ public class CheckoutPreviewService {
         snapshot.put("summary",map("subtotal",subtotal,"shipping_fee",shipping,
                 "goods_discount",goodsDiscount,"freeship_discount",freeshipDiscount,"total_discount",discount,
                 "discount",discount,"tax",tax,"grand_total",total,"currency","VND"));
-        return new Prepared(map("shops",shops,"summary",summary,"warnings",warnings),snapshot,expiry,blocked);
+        return new Prepared(map("blocked",blocked,"shops",shops,"summary",summary,"warnings",warnings),snapshot,expiry,blocked);
     }
 
     public Map<String,Object> shippingFee(UUID buyer,UUID shop,UUID addressId,List<ShippingItem> items,String request,String trace) {

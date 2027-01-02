@@ -155,6 +155,20 @@ class CheckoutIntegrationsContractTest {
 
         data("{\"available\":false,\"unavailable_reason\":\"ADAPTER_NOT_CONFIGURED\"}");
         assertEquals("CHECKOUT_CARRIER_NOT_CONFIGURED",assertThrows(CheckoutException.class,()->client.quote("shop",Map.of("line1","from"),Map.of("line1","to"),List.of(Map.of("sku_id","sku","product_id","product","title","Item","quantity",1)),"r",null)).code());
+
+        status=409;
+        response="{\"error\":{\"code\":\"SHIPMENT_PARCEL_DATA_MISSING\",\"details\":{\"unavailable_reason\":\"PARCEL_DATA_MISSING\",\"missing_sku_ids\":[\"sku-1\"],\"missing_actual_weight_sku_ids\":[\"sku-w\"],\"missing_dimensions_sku_ids\":[\"sku-d\"],\"internal_secret\":\"must-not-leak\"}}}";
+        var errParcel=assertThrows(CheckoutException.class,()->client.quote("shop",Map.of("line1","from"),Map.of("line1","to"),List.of(Map.of("sku_id","sku-1","product_id","product","title","Item","quantity",1)),"r",null));
+        assertEquals("CHECKOUT_PARCEL_DATA_MISSING",errParcel.code());
+        assertEquals(List.of("sku-1"),errParcel.details().get("missing_sku_ids"));
+        assertEquals(List.of("sku-w"),errParcel.details().get("missing_actual_weight_sku_ids"));
+        assertEquals(List.of("sku-d"),errParcel.details().get("missing_dimensions_sku_ids"));
+        assertFalse(errParcel.details().containsKey("internal_secret"));
+
+        response="{\"error\":{\"code\":\"SHIPMENT_PARCEL_DATA_MISSING\"}}";
+        var errParcelNoDetails=assertThrows(CheckoutException.class,()->client.quote("shop",Map.of("line1","from"),Map.of("line1","to"),List.of(Map.of("sku_id","sku-1","product_id","product","title","Item","quantity",1)),"r",null));
+        assertEquals("CHECKOUT_PARCEL_DATA_MISSING",errParcelNoDetails.code());
+        assertTrue(errParcelNoDetails.details().isEmpty());
     }
     @Test void orderCreateLookupAbortAndStatusMapping() {
         OrderClient client=new OrderClient(base(),"order-secret");
