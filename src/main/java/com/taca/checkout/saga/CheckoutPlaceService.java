@@ -33,7 +33,7 @@ public class CheckoutPlaceService {
             String method,String token,String request,String trace) {
         if (key==null || !key.matches("[A-Za-z0-9._:-]{1,128}") || input==null
                 || !("COD".equals(method)||"VNPAY".equals(method)) || token==null || token.isBlank()
-                || token.length()>8192 || input.selectedItemIds()==null
+                || token.length()>2048 || input.selectedItemIds()==null
                 || input.selectedItemIds().stream().anyMatch(Objects::isNull)
                 || input.voucherIds()!=null && input.voucherIds().stream().anyMatch(Objects::isNull)) throw invalid();
         String hash=hash(json.writeValueAsString(CheckoutPlan.map("cart_id",input.cartId(),
