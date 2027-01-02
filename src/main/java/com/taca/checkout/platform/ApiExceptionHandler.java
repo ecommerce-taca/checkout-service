@@ -20,7 +20,7 @@ public class ApiExceptionHandler {
     @ExceptionHandler(CheckoutException.class)
     public ResponseEntity<Map<String, ApiError>> business(CheckoutException exception) {
         return ResponseEntity.status(exception.status()).body(Map.of("error",
-                new ApiError(exception.code(), exception.getMessage(), Map.of(), traceId())));
+                new ApiError(exception.code(), exception.getMessage(), exception.details(), traceId())));
     }
     @ExceptionHandler(NoResourceFoundException.class)
     public ResponseEntity<Map<String, ApiError>> missingRoute(NoResourceFoundException exception) {

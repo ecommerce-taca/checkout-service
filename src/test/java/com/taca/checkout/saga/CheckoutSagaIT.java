@@ -473,6 +473,158 @@ class CheckoutSagaIT {
         }
         verify(orders,times(1)).create(anyString(),anyMap(),anyString(),isNull());
     }
+    @Test void releaseDoneBlocksOrderCreateAndSkipsRedundantReleaseOnRecovery() {
+        UUID r1=id();
+        when(inventory.reserve(anyString(),any(),anyList(),anyString(),anyString(),isNull()))
+                .thenReturn(m("reservation_id",r1.toString(),"status","RESERVED"))
+                .thenThrow(new CheckoutException("CHECKOUT_STOCK_UNAVAILABLE",org.springframework.http.HttpStatus.CONFLICT,"Stock"));
+        assertEquals("CHECKOUT_STOCK_UNAVAILABLE",assertThrows(CheckoutException.class,
+                ()->service.place(buyer,"b302-done",input,"COD","token","req",null)).code());
+        UUID group=store.find(buyer,"b302-done").orElseThrow().id();
+        // Simulate failure persisting FAILED status after release-r1 already completed locally.
+        db.update("UPDATE checkout_groups SET status='RECONCILING',recovery_until=NULL WHERE id=?",UuidBinary.encode(group));
+        when(orders.abort(eq(group.toString()),anyString(),isNull())).thenReturn(m("status","ABORTED"));
+        clearInvocations(inventory,orders);
+        assertTrue(recovery.claim(group,"worker"));
+        worker().recover(recovery.load(group,"worker"));
+        assertEquals("FAILED",store.find(buyer,"b302-done").orElseThrow().status());
+        assertEquals("CHECKOUT_STOCK_UNAVAILABLE",store.find(buyer,"b302-done").orElseThrow().failure());
+        verify(inventory,never()).reserve(anyString(),any(),anyList(),anyString(),anyString(),isNull());
+        verify(inventory,never()).release(eq(r1.toString()),anyString(),anyString(),isNull());
+        verify(orders,never()).create(anyString(),anyMap(),anyString(),isNull());
+    }
+    @Test void remoteReleaseSucceededWithLocalStepPendingRecoversWithoutOrderCreate() {
+        UUID r1=id();
+        when(inventory.reserve(anyString(),any(),anyList(),anyString(),anyString(),isNull()))
+                .thenReturn(m("reservation_id",r1.toString(),"status","RESERVED"))
+                .thenThrow(new CheckoutException("CHECKOUT_STOCK_UNAVAILABLE",org.springframework.http.HttpStatus.CONFLICT,"Stock"));
+        // Simulate remote release succeeding then network/local persistence failing so release-r1 stays PENDING.
+        when(inventory.release(eq(r1.toString()),eq("CHECKOUT_FAILED"),anyString(),isNull()))
+                .thenThrow(new RuntimeException("lost release response"))
+                .thenReturn(m("reservation_id",r1.toString(),"status","EXPIRED"));
+        assertEquals("CHECKOUT_IN_PROGRESS",assertThrows(CheckoutException.class,
+                ()->service.place(buyer,"b302-pending",input,"COD","token","req",null)).code());
+        UUID group=store.find(buyer,"b302-pending").orElseThrow().id();
+        assertEquals("PENDING",db.queryForObject(
+                "SELECT state FROM checkout_saga_steps WHERE checkout_group_id=? AND step_key=?",
+                String.class,UuidBinary.encode(group),"release-"+r1));
+        db.update("UPDATE checkout_groups SET recovery_until=NULL WHERE id=?",UuidBinary.encode(group));
+        when(orders.abort(eq(group.toString()),anyString(),isNull())).thenReturn(m("status","ABORTED"));
+        clearInvocations(inventory,orders);
+        assertTrue(recovery.claim(group,"worker"));
+        worker().recover(recovery.load(group,"worker"));
+        assertEquals("FAILED",store.find(buyer,"b302-pending").orElseThrow().status());
+        assertEquals("CHECKOUT_STOCK_UNAVAILABLE",store.find(buyer,"b302-pending").orElseThrow().failure());
+        assertEquals("DONE",db.queryForObject(
+                "SELECT state FROM checkout_saga_steps WHERE checkout_group_id=? AND step_key=?",
+                String.class,UuidBinary.encode(group),"release-"+r1));
+        verify(inventory,never()).reserve(anyString(),any(),anyList(),anyString(),anyString(),isNull());
+        verify(inventory,times(1)).release(eq(r1.toString()),eq("CHECKOUT_FAILED"),anyString(),isNull());
+        verify(orders,never()).create(anyString(),anyMap(),anyString(),isNull());
+    }
+    @Test void remoteReleaseTimeoutRemainsFailClosedAcrossRetries() {
+        UUID r1=id();
+        when(inventory.reserve(anyString(),any(),anyList(),anyString(),anyString(),isNull()))
+                .thenReturn(m("reservation_id",r1.toString(),"status","RESERVED"))
+                .thenThrow(new CheckoutException("CHECKOUT_STOCK_UNAVAILABLE",org.springframework.http.HttpStatus.CONFLICT,"Stock"));
+        when(inventory.release(eq(r1.toString()),eq("CHECKOUT_FAILED"),anyString(),isNull()))
+                .thenThrow(new CheckoutException("CHECKOUT_DEPENDENCY_UNAVAILABLE",org.springframework.http.HttpStatus.SERVICE_UNAVAILABLE,"timeout"))
+                .thenThrow(new CheckoutException("CHECKOUT_DEPENDENCY_UNAVAILABLE",org.springframework.http.HttpStatus.SERVICE_UNAVAILABLE,"still timeout"))
+                .thenReturn(m("reservation_id",r1.toString(),"status","RELEASED"));
+        assertEquals("CHECKOUT_IN_PROGRESS",assertThrows(CheckoutException.class,
+                ()->service.place(buyer,"b302-timeout",input,"VNPAY","token","req",null)).code());
+        UUID group=store.find(buyer,"b302-timeout").orElseThrow().id();
+        db.update("UPDATE checkout_groups SET recovery_until=NULL WHERE id=?",UuidBinary.encode(group));
+        when(orders.abort(eq(group.toString()),anyString(),isNull())).thenReturn(m("status","ABORTED"));
+        clearInvocations(inventory,orders);
+        assertTrue(recovery.claim(group,"worker"));
+        assertThrows(CheckoutException.class,()->worker().recover(recovery.load(group,"worker")));
+        assertEquals("RECONCILING",store.find(buyer,"b302-timeout").orElseThrow().status());
+        verify(orders,never()).create(anyString(),anyMap(),anyString(),isNull());
+        verify(inventory,never()).reserve(anyString(),any(),anyList(),anyString(),anyString(),isNull());
+        worker().recover(recovery.load(group,"worker"));
+        assertEquals("FAILED",store.find(buyer,"b302-timeout").orElseThrow().status());
+        verify(orders,never()).create(anyString(),anyMap(),anyString(),isNull());
+        verify(inventory,times(2)).release(eq(r1.toString()),eq("CHECKOUT_FAILED"),anyString(),isNull());
+    }
+    @Test void releaseIntentAfterOrderAbortOnlyReleasesPendingAndNeverCreatesOrder() {
+        UUID r1=id(),r2=id();
+        when(inventory.reserve(anyString(),any(),anyList(),anyString(),anyString(),isNull()))
+                .thenReturn(m("reservation_id",r1.toString(),"status","RESERVED"))
+                .thenReturn(m("reservation_id",r2.toString(),"status","RESERVED"));
+        doThrow(new UpstreamHttp.UpstreamFailure(400,"ORDER_INVALID_INPUT"))
+                .when(orders).create(anyString(),anyMap(),anyString(),isNull());
+        when(orders.abort(anyString(),anyString(),isNull())).thenReturn(m("status","ABORTED"));
+        when(inventory.release(eq(r1.toString()),eq("CHECKOUT_FAILED"),anyString(),isNull()))
+                .thenReturn(m("reservation_id",r1.toString(),"status","RELEASED"));
+        when(inventory.release(eq(r2.toString()),eq("CHECKOUT_FAILED"),anyString(),isNull()))
+                .thenThrow(new RuntimeException("r2 timeout"))
+                .thenReturn(m("reservation_id",r2.toString(),"status","RELEASED"));
+        assertEquals("CHECKOUT_IN_PROGRESS",assertThrows(CheckoutException.class,
+                ()->service.place(buyer,"b302-abort",input,"COD","token","req",null)).code());
+        UUID group=store.find(buyer,"b302-abort").orElseThrow().id();
+        db.update("UPDATE checkout_groups SET recovery_until=NULL WHERE id=?",UuidBinary.encode(group));
+        clearInvocations(inventory,orders);
+        assertTrue(recovery.claim(group,"worker"));
+        worker().recover(recovery.load(group,"worker"));
+        assertEquals("FAILED",store.find(buyer,"b302-abort").orElseThrow().status());
+        assertEquals("CHECKOUT_DEPENDENCY_UNAVAILABLE",store.find(buyer,"b302-abort").orElseThrow().failure());
+        verify(inventory,never()).release(eq(r1.toString()),anyString(),anyString(),isNull());
+        verify(inventory,times(1)).release(eq(r2.toString()),eq("CHECKOUT_FAILED"),anyString(),isNull());
+        verify(orders,never()).create(anyString(),anyMap(),anyString(),isNull());
+    }
+    @Test void releaseIntentWithCreatedFenceFailsClosed() {
+        UUID r1=id();
+        when(inventory.reserve(anyString(),any(),anyList(),anyString(),anyString(),isNull()))
+                .thenReturn(m("reservation_id",r1.toString(),"status","RESERVED"))
+                .thenThrow(new CheckoutException("CHECKOUT_STOCK_UNAVAILABLE",org.springframework.http.HttpStatus.CONFLICT,"Stock"));
+        when(inventory.release(eq(r1.toString()),eq("CHECKOUT_FAILED"),anyString(),isNull()))
+                .thenThrow(new RuntimeException("ambiguous"));
+        assertEquals("CHECKOUT_IN_PROGRESS",assertThrows(CheckoutException.class,
+                ()->service.place(buyer,"b302-fence",input,"COD","token","req",null)).code());
+        UUID group=store.find(buyer,"b302-fence").orElseThrow().id();
+        db.update("UPDATE checkout_groups SET recovery_until=NULL WHERE id=?",UuidBinary.encode(group));
+        when(orders.abort(eq(group.toString()),anyString(),isNull())).thenReturn(m("status","CREATED"));
+        clearInvocations(orders);
+        assertTrue(recovery.claim(group,"worker"));
+        assertThrows(IllegalStateException.class,()->worker().recover(recovery.load(group,"worker")));
+        verify(orders,never()).create(anyString(),anyMap(),anyString(),isNull());
+    }
+    @Test void recoveryDoesNotReleaseOtherCheckoutReservationAndReplaysSafely() {
+        UUID buyerB=id(),rA=id(),rB1=id(),rB2=id();
+        when(preview.verifyForPlace(eq(buyerB),eq(input),eq("token"),anyString(),isNull()))
+                .thenReturn(new CheckoutPreviewService.Prepared(Map.of(),snapshot,null,false));
+        when(inventory.reserve(anyString(),any(),anyList(),anyString(),anyString(),isNull()))
+                .thenReturn(m("reservation_id",rB1.toString(),"status","RESERVED"))
+                .thenReturn(m("reservation_id",rB2.toString(),"status","RESERVED"));
+        var groupB=UUID.fromString((String)service.place(buyerB,"b302-other",input,"COD","token","req",null).get("checkout_group_id"));
+        assertNotNull(groupB);
+        when(inventory.reserve(anyString(),any(),anyList(),anyString(),anyString(),isNull()))
+                .thenReturn(m("reservation_id",rA.toString(),"status","RESERVED"))
+                .thenThrow(new CheckoutException("CHECKOUT_STOCK_UNAVAILABLE",org.springframework.http.HttpStatus.CONFLICT,"Stock"));
+        when(inventory.release(eq(rA.toString()),eq("CHECKOUT_FAILED"),anyString(),isNull()))
+                .thenThrow(new RuntimeException("lost"))
+                .thenReturn(m("reservation_id",rA.toString(),"status","RELEASED"));
+        assertEquals("CHECKOUT_IN_PROGRESS",assertThrows(CheckoutException.class,
+                ()->service.place(buyer,"b302-a",input,"COD","token","req",null)).code());
+        UUID groupA=store.find(buyer,"b302-a").orElseThrow().id();
+        db.update("UPDATE checkout_groups SET recovery_until=NULL WHERE id=?",UuidBinary.encode(groupA));
+        when(orders.abort(eq(groupA.toString()),anyString(),isNull())).thenReturn(m("status","ABORTED"));
+        clearInvocations(inventory,orders);
+        assertTrue(recovery.claim(groupA,"worker"));
+        var loaded=recovery.load(groupA,"worker");
+        worker().recover(loaded);
+        assertFalse(recovery.claim(groupA,"worker-2"));
+        assertThrows(IllegalStateException.class,()->worker().recover(loaded));
+        assertEquals("CHECKOUT_STOCK_UNAVAILABLE",assertThrows(CheckoutException.class,
+                ()->service.place(buyer,"b302-a",input,"COD","token","req",null)).code());
+        verify(inventory,never()).release(eq(rB1.toString()),anyString(),anyString(),isNull());
+        verify(inventory,never()).release(eq(rB2.toString()),anyString(),anyString(),isNull());
+        verify(inventory,times(1)).release(eq(rA.toString()),eq("CHECKOUT_FAILED"),anyString(),isNull());
+        verify(orders,never()).create(anyString(),anyMap(),anyString(),isNull());
+        assertEquals("FAILED",store.find(buyer,"b302-a").orElseThrow().status());
+        assertEquals("ORDERS_CREATED",store.find(buyerB,"b302-other").orElseThrow().status());
+    }
     private int count(String table,UUID group) {
         return db.queryForObject("SELECT COUNT(*) FROM "+table+" WHERE checkout_group_id=?",Integer.class,UuidBinary.encode(group));
     }

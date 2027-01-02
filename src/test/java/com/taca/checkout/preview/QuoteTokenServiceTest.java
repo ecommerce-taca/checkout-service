@@ -53,6 +53,27 @@ class QuoteTokenServiceTest {
         assertThrows(CheckoutException.class,()->service("old","","","",now).issue(buyer,snapshot,null));
         assertThrows(IllegalArgumentException.class,()->service("old","YQ==","","",now));
     }
+
+    @Test void enforcesAligned2048TokenLengthLimitAcrossQuoteAndPlace() {
+        var service=service("old",oldKey,"","",now);
+        var issued=service.issue(buyer,snapshot,now.plusSeconds(60));
+        assertTrue(issued.token().length() < 256, "Expected compact HMAC quote token");
+        String tooLong="a".repeat(2049);
+        assertEquals("CHECKOUT_PRICE_CHANGED",assertThrows(CheckoutException.class,
+                ()->service.verify(tooLong,buyer,snapshot)).code());
+
+        var preview=org.mockito.Mockito.mock(CheckoutPreviewService.class);
+        var place=new com.taca.checkout.saga.CheckoutPlaceService(
+                preview,
+                org.mockito.Mockito.mock(com.taca.checkout.saga.CheckoutSagaStore.class),
+                org.mockito.Mockito.mock(com.taca.checkout.integration.InventoryClient.class),
+                org.mockito.Mockito.mock(com.taca.checkout.integration.OrderClient.class),
+                org.mockito.Mockito.mock(com.taca.checkout.integration.CartClient.class));
+        var req=new CheckoutPreviewService.Request("cart",List.of("i1"),UUID.randomUUID(),List.of());
+        assertEquals("CHECKOUT_INVALID_INPUT",assertThrows(CheckoutException.class,
+                ()->place.place(buyer,"idem-1",req,"VNPAY",tooLong,"req-1",null)).code());
+        org.mockito.Mockito.verifyNoInteractions(preview);
+    }
     private QuoteTokenService service(String id,String key,String previous,String previousKey,Instant at) {
         return new QuoteTokenService(id,key,previous,previousKey,Clock.fixed(at,ZoneOffset.UTC));
     }

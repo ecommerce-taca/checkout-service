@@ -73,6 +73,7 @@ public class CheckoutPreviewService {
                 bound.put("price",product.unitPrice()); bound.put("tax_bps",product.taxRateBps());
                 bound.put("title",product.title()); bound.put("variant",product.variantLabel());
                 bound.put("seller_sku",product.sellerSku()); bound.put("shop_name",product.shopName());
+                putShippingDimensions(bound,product);
                 if (product.unitPrice()!=item.unitPriceSnapshot()) warnings.add(map("code","PRICE_CHANGED",
                         "item_id",item.itemId(),"old_price",item.unitPriceSnapshot(),"new_price",product.unitPrice()));
                 valid.add(item);
@@ -97,6 +98,7 @@ public class CheckoutPreviewService {
         List<CheckoutCalculator.Shop> priceShops=new ArrayList<>();
         Map<String,List<Map<String,Object>>> displayItems=new TreeMap<>();
         Map<String,Boolean> codEnabledByShop=new HashMap<>();
+        Map<String,ShipmentClient.Quote> quoteByShop=new HashMap<>();
         List<Map<String,Object>> boundShops=new ArrayList<>();
         Instant expiry=null;
         for (var group:grouped.entrySet()) {
@@ -112,14 +114,51 @@ public class CheckoutPreviewService {
             List<CheckoutCalculator.Item> lines=new ArrayList<>();
             for (var item:group.getValue()) {
                 var product=products.get(item.itemId());
-                shippingItems.add(map("sku_id",item.skuId(),"product_id",item.productId(),"title",product.title(),"quantity",item.quantity()));
+                Map<String,Object> shippingItem=map("sku_id",item.skuId(),"product_id",item.productId(),"title",product.title(),"quantity",item.quantity());
+                putShippingDimensions(shippingItem,product);
+                shippingItems.add(shippingItem);
                 lines.add(new CheckoutCalculator.Item(item.itemId(),product.unitPrice(),item.quantity(),product.taxRateBps()));
                 shown.add(map("item_id",item.itemId(),"product_id",item.productId(),"sku_id",item.skuId(),
                         "title",product.title(),"variant_label",product.variantLabel(),"unit_price",product.unitPrice(),
                         "quantity",item.quantity(),"line_total",Math.multiplyExact(product.unitPrice(),item.quantity()),
                         "available_qty",stock.get(item.skuId()).availableQty()));
             }
-            var quote=shipment.quoteDetails(shop,pickup.addressSnapshot(),address.addressSnapshot(),shippingItems,request,trace);
+            ShipmentClient.Quote quote;
+            try {
+                quote=shipment.quoteDetails(shop,pickup.addressSnapshot(),address.addressSnapshot(),shippingItems,request,trace);
+            } catch (CheckoutException e) {
+                if (!"CHECKOUT_PARCEL_DATA_MISSING".equals(e.code())) throw e;
+                Set<String> missingWeightSkus=extractSkuSet(e.details().get("missing_actual_weight_sku_ids"));
+                Set<String> missingDimSkus=extractSkuSet(e.details().get("missing_dimensions_sku_ids"));
+                Set<String> missingSkus=extractSkuSet(e.details().get("missing_sku_ids"));
+                boolean hasSplitLists=!missingWeightSkus.isEmpty() || !missingDimSkus.isEmpty();
+                boolean matchedAny=false;
+                if (hasSplitLists) {
+                    for (var item:group.getValue()) {
+                        List<String> missingFields=new ArrayList<>();
+                        if (missingWeightSkus.contains(item.skuId())) missingFields.add("WEIGHT");
+                        if (missingDimSkus.contains(item.skuId())) missingFields.add("DIMENSIONS");
+                        if (!missingFields.isEmpty()) {
+                            warnings.add(map("code","PARCEL_DATA_MISSING","shop_id",shop,
+                                    "item_id",item.itemId(),"sku_id",item.skuId(),"missing_fields",missingFields));
+                            matchedAny=true;
+                        }
+                    }
+                } else if (!missingSkus.isEmpty()) {
+                    for (var item:group.getValue()) {
+                        if (missingSkus.contains(item.skuId())) {
+                            warnings.add(map("code","PARCEL_DATA_MISSING","shop_id",shop,
+                                    "item_id",item.itemId(),"sku_id",item.skuId()));
+                            matchedAny=true;
+                        }
+                    }
+                }
+                if (!matchedAny) {
+                    warnings.add(map("code","PARCEL_DATA_MISSING","shop_id",shop));
+                }
+                blocked=true; continue;
+            }
+            quoteByShop.put(shop,quote);
             expiry=expiry==null || quote.expiresAt().isBefore(expiry)?quote.expiresAt():expiry;
             priceShops.add(new CheckoutCalculator.Shop(shop,quote.fee(),lines));
             displayItems.put(shop,shown);
@@ -139,7 +178,7 @@ public class CheckoutPreviewService {
         snapshot.put("voucher_ids",input.voucherIds()==null?List.of():input.voucherIds().stream().sorted().toList());
         snapshot.put("blocked",blocked);
         List<Map<String,Object>> shops=new ArrayList<>();
-        long subtotal=0,shipping=0,discount=0,shopDiscount=0,platformDiscount=0,freeshipDiscount=0,tax=0,total=0;
+        long subtotal=0,shipping=0,goodsDiscount=0,discount=0,shopDiscount=0,platformDiscount=0,freeshipDiscount=0,tax=0,total=0;
         if (!priceShops.isEmpty()) {
             var calculated=calculator.calculate(priceShops,voucherResult.entries().stream().map(PreviewVoucherReader.Entry::voucher).toList());
             for (String warning:calculated.warnings()) {
@@ -151,26 +190,42 @@ public class CheckoutPreviewService {
             for (var amount:calculated.orders()) {
                 var items=displayItems.get(amount.shopId());
                 String name=products.get((String)items.getFirst().get("item_id")).shopName();
+                var shopQuote=quoteByShop.get(amount.shopId());
+                Object estimate=shopQuote==null || shopQuote.minDays()==null?null
+                        :map("min_days",shopQuote.minDays(),"max_days",shopQuote.maxDays());
+                long netShipping=Math.subtractExact(amount.shippingFee(),amount.freeshipDiscount());
+                long totalShopDiscount=Math.addExact(amount.discount(),amount.freeshipDiscount());
                 shops.add(map("shop_id",amount.shopId(),"shop_name",name,"cod_enabled",codEnabledByShop.get(amount.shopId()),
+                        "carrier",shipment.carrier(),"estimate",estimate,
                         "items",items,"subtotal",amount.subtotal(),
                         "shipping_fee",amount.shippingFee(),
+                        "gross_shipping_fee",amount.shippingFee(),
+                        "net_shipping_fee",netShipping,
                         "shop_discount",amount.shopDiscount(),
                         "platform_discount",amount.platformDiscount(),
                         "freeship_discount",amount.freeshipDiscount(),
-                        "discount",Math.addExact(amount.discount(),amount.freeshipDiscount()),
-                        "tax",amount.tax(),"shop_total",amount.grandTotal()));
+                        "goods_discount",amount.discount(),
+                        "total_discount",totalShopDiscount,
+                        "discount",totalShopDiscount,
+                        "tax",amount.tax(),"shop_total",amount.grandTotal(),"grand_total",amount.grandTotal()));
                 subtotal=Math.addExact(subtotal,amount.subtotal()); shipping=Math.addExact(shipping,amount.shippingFee());
                 shopDiscount=Math.addExact(shopDiscount,amount.shopDiscount());
                 platformDiscount=Math.addExact(platformDiscount,amount.platformDiscount());
                 freeshipDiscount=Math.addExact(freeshipDiscount,amount.freeshipDiscount());
-                discount=Math.addExact(discount,Math.addExact(amount.discount(),amount.freeshipDiscount()));
+                goodsDiscount=Math.addExact(goodsDiscount,amount.discount());
+                discount=Math.addExact(discount,totalShopDiscount);
                 tax=Math.addExact(tax,amount.tax()); total=Math.addExact(total,amount.grandTotal());
             }
         }
+        long netTotalShipping=Math.subtractExact(shipping,freeshipDiscount);
         var summary=map("subtotal",subtotal,"shipping_fee",shipping,
+                "gross_shipping_fee",shipping,"net_shipping_fee",netTotalShipping,"total_shipping_fee",netTotalShipping,
                 "shop_discount",shopDiscount,"platform_discount",platformDiscount,"freeship_discount",freeshipDiscount,
+                "goods_discount",goodsDiscount,"total_discount",discount,
                 "discount",discount,"tax",tax,"grand_total",total,"currency","VND");
-        snapshot.put("summary",map("subtotal",subtotal,"shipping_fee",shipping,"discount",discount,"tax",tax,"grand_total",total,"currency","VND"));
+        snapshot.put("summary",map("subtotal",subtotal,"shipping_fee",shipping,
+                "goods_discount",goodsDiscount,"freeship_discount",freeshipDiscount,"total_discount",discount,
+                "discount",discount,"tax",tax,"grand_total",total,"currency","VND"));
         return new Prepared(map("shops",shops,"summary",summary,"warnings",warnings),snapshot,expiry,blocked);
     }
 
@@ -182,7 +237,9 @@ public class CheckoutPreviewService {
         for (var item:items) {
             if (item.quantity()<1 || item.quantity()>999) throw invalid();
             var p=catalog.product(item.productId().toString(),item.skuId().toString(),shop.toString(),request,trace);
-            lines.add(map("product_id",p.productId(),"sku_id",p.skuId(),"title",p.title(),"quantity",item.quantity()));
+            Map<String,Object> line=map("product_id",p.productId(),"sku_id",p.skuId(),"title",p.title(),"quantity",item.quantity());
+            putShippingDimensions(line,p);
+            lines.add(line);
         }
         var quote=shipment.quoteDetails(shop.toString(),pickup.addressSnapshot(),address.addressSnapshot(),lines,request,trace);
         Object estimate=quote.minDays()==null?null:map("min_days",quote.minDays(),"max_days",quote.maxDays());
@@ -196,6 +253,19 @@ public class CheckoutPreviewService {
                 || new HashSet<>(input.selectedItemIds()).size()!=input.selectedItemIds().size()
                 || input.voucherIds()!=null && (input.voucherIds().stream().anyMatch(Objects::isNull)
                     || input.voucherIds().size()>102 || new HashSet<>(input.voucherIds()).size()!=input.voucherIds().size())) throw invalid();
+    }
+    private static Set<String> extractSkuSet(Object raw) {
+        Set<String> set=new LinkedHashSet<>();
+        if (raw instanceof List<?> list) {
+            for (Object entry:list) if (entry instanceof String s && !s.isBlank()) set.add(s.trim());
+        }
+        return set;
+    }
+    private static void putShippingDimensions(Map<String,Object> target,CatalogClient.Product product) {
+        if (product.weightGram()!=null) target.put("weight_gram",product.weightGram());
+        if (product.lengthMm()!=null) target.put("length_mm",product.lengthMm());
+        if (product.widthMm()!=null) target.put("width_mm",product.widthMm());
+        if (product.heightMm()!=null) target.put("height_mm",product.heightMm());
     }
     static Map<String,Object> map(Object... values) {
         Map<String,Object> result=new LinkedHashMap<>();

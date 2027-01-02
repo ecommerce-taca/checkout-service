@@ -43,10 +43,23 @@ public class CatalogClient {
             if (amount==null) throw unavailable();
             if (amount<=0) throw new CheckoutException("CHECKOUT_PRODUCT_UNAVAILABLE",HttpStatus.CONFLICT,"SKU price unavailable");
             String sellerSku=sku.get("seller_sku") instanceof String value?value:null;
+            Integer weightGram=optionalInt(sku,"weight_gram",0,1_000_000);
+            Integer lengthMm=optionalInt(sku,"length_mm",1,10_000);
+            Integer widthMm=optionalInt(sku,"width_mm",1,10_000);
+            Integer heightMm=optionalInt(sku,"height_mm",1,10_000);
+            int dimCount=(lengthMm!=null?1:0)+(widthMm!=null?1:0)+(heightMm!=null?1:0);
+            if (dimCount!=0 && dimCount!=3) throw unavailable();
             return new Product(productId,skuId,expectedShop,name,title,sellerSku,amount,tax,
-                    variantLabel(data.get("attributes"),sku.get("attributes")));
+                    variantLabel(data.get("attributes"),sku.get("attributes")),
+                    weightGram,lengthMm,widthMm,heightMm);
         }
         throw new CheckoutException("CHECKOUT_PRODUCT_UNAVAILABLE",HttpStatus.CONFLICT,"SKU unavailable");
+    }
+    private static Integer optionalInt(Map<?,?> source,String field,int min,int max) {
+        if (!source.containsKey(field) || source.get(field)==null) return null;
+        Integer value=integer(source.get(field));
+        if (value==null || value<min || value>max) throw unavailable();
+        return value;
     }
     private static Long longValue(Object value) {
         if (!(value instanceof Number number)) return null;
@@ -67,5 +80,12 @@ public class CatalogClient {
                 .map(entry->labels.getOrDefault(String.valueOf(entry.getKey()),String.valueOf(entry.getKey()))+": "+entry.getValue())
                 .collect(java.util.stream.Collectors.joining(", "));
     }
-    public record Product(String productId,String skuId,String shopId,String shopName,String title,String sellerSku,long unitPrice,int taxRateBps,String variantLabel) {}
+    public record Product(String productId,String skuId,String shopId,String shopName,String title,String sellerSku,
+                          long unitPrice,int taxRateBps,String variantLabel,
+                          Integer weightGram,Integer lengthMm,Integer widthMm,Integer heightMm) {
+        public Product(String productId,String skuId,String shopId,String shopName,String title,String sellerSku,
+                       long unitPrice,int taxRateBps,String variantLabel) {
+            this(productId,skuId,shopId,shopName,title,sellerSku,unitPrice,taxRateBps,variantLabel,null,null,null,null);
+        }
+    }
 }

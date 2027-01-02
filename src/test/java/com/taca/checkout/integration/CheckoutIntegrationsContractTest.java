@@ -75,6 +75,26 @@ class CheckoutIntegrationsContractTest {
         data("{\"product_id\":\"p\",\"status\":\"ACTIVE\",\"title\":\"Shirt\",\"tax_rate_bps\":null,\"shop\":{\"shop_id\":\"s\",\"name\":\"Store\"},\"skus\":[]}");
         assertEquals("CHECKOUT_DEPENDENCY_UNAVAILABLE",assertThrows(CheckoutException.class,()->client.product("p","sku","s","r",null)).code());
     }
+    @Test void catalogParsesOptionalShippingDimensionsAndRejectsInvalidOrPartial() {
+        data("{\"product_id\":\"p\",\"status\":\"ACTIVE\",\"title\":\"Box\",\"tax_rate_bps\":1000,\"shop\":{\"shop_id\":\"s\",\"name\":\"Store\"},\"skus\":[{\"sku_id\":\"sku\",\"seller_sku\":\"X\",\"price\":{\"sale_price\":90,\"currency\":\"VND\"},\"attributes\":{},\"weight_gram\":500,\"length_mm\":200,\"width_mm\":150,\"height_mm\":100}]}");
+        CatalogClient client=new CatalogClient(base(),"");
+        var full=client.product("p","sku","s","r",null);
+        assertEquals(500,full.weightGram());
+        assertEquals(200,full.lengthMm());
+        assertEquals(150,full.widthMm());
+        assertEquals(100,full.heightMm());
+
+        data("{\"product_id\":\"p\",\"status\":\"ACTIVE\",\"title\":\"Digital\",\"tax_rate_bps\":0,\"shop\":{\"shop_id\":\"s\",\"name\":\"Store\"},\"skus\":[{\"sku_id\":\"sku\",\"seller_sku\":\"X\",\"price\":{\"sale_price\":90,\"currency\":\"VND\"},\"attributes\":{},\"weight_gram\":0,\"length_mm\":null,\"width_mm\":null,\"height_mm\":null}]}");
+        var zeroWeight=client.product("p","sku","s","r",null);
+        assertEquals(0,zeroWeight.weightGram());
+        assertNull(zeroWeight.lengthMm());
+
+        data("{\"product_id\":\"p\",\"status\":\"ACTIVE\",\"title\":\"Partial\",\"tax_rate_bps\":0,\"shop\":{\"shop_id\":\"s\",\"name\":\"Store\"},\"skus\":[{\"sku_id\":\"sku\",\"seller_sku\":\"X\",\"price\":{\"sale_price\":90,\"currency\":\"VND\"},\"attributes\":{},\"length_mm\":200,\"width_mm\":100}]}");
+        assertEquals("CHECKOUT_DEPENDENCY_UNAVAILABLE",assertThrows(CheckoutException.class,()->client.product("p","sku","s","r",null)).code());
+
+        data("{\"product_id\":\"p\",\"status\":\"ACTIVE\",\"title\":\"Negative\",\"tax_rate_bps\":0,\"shop\":{\"shop_id\":\"s\",\"name\":\"Store\"},\"skus\":[{\"sku_id\":\"sku\",\"seller_sku\":\"X\",\"price\":{\"sale_price\":90,\"currency\":\"VND\"},\"attributes\":{},\"weight_gram\":-10}]}");
+        assertEquals("CHECKOUT_DEPENDENCY_UNAVAILABLE",assertThrows(CheckoutException.class,()->client.product("p","sku","s","r",null)).code());
+    }
     @Test void inventoryBatchesAtOneHundred() {
         inventoryFixture=true;
         InventoryClient client=new InventoryClient(base(),"inventory-secret");
@@ -121,6 +141,20 @@ class CheckoutIntegrationsContractTest {
         assertTrue(body.contains("\"title\":\"Item\"")); assertEquals("ship-secret",token);
         data("{\"fee\":null,\"currency\":\"VND\"}");
         assertEquals("CHECKOUT_DEPENDENCY_UNAVAILABLE",assertThrows(CheckoutException.class,()->client.quote("shop",Map.of("line1","from"),Map.of("line1","to"),List.of(Map.of("sku_id","sku","product_id","product","title","Item","quantity",2)),"r",null)).code());
+
+        data("{\"available\":false,\"fee\":null,\"currency\":null,\"unavailable_reason\":\"PARCEL_DATA_MISSING\",\"missing_sku_ids\":[\"sku\"],\"missing_actual_weight_sku_ids\":[\"sku-w\"],\"missing_dimensions_sku_ids\":[\"sku-d\"]}");
+        var missingParcel=assertThrows(CheckoutException.class,()->client.quote("shop",Map.of("line1","from"),Map.of("line1","to"),List.of(Map.of("sku_id","sku","product_id","product","title","Item","quantity",1)),"r",null));
+        assertEquals("CHECKOUT_PARCEL_DATA_MISSING",missingParcel.code());
+        assertEquals(409,missingParcel.status().value());
+        assertEquals(List.of("sku"),missingParcel.details().get("missing_sku_ids"));
+        assertEquals(List.of("sku-w"),missingParcel.details().get("missing_actual_weight_sku_ids"));
+        assertEquals(List.of("sku-d"),missingParcel.details().get("missing_dimensions_sku_ids"));
+
+        data("{\"available\":false,\"unavailable_reason\":\"CARRIER_UNAVAILABLE\"}");
+        assertEquals("CHECKOUT_CARRIER_UNAVAILABLE",assertThrows(CheckoutException.class,()->client.quote("shop",Map.of("line1","from"),Map.of("line1","to"),List.of(Map.of("sku_id","sku","product_id","product","title","Item","quantity",1)),"r",null)).code());
+
+        data("{\"available\":false,\"unavailable_reason\":\"ADAPTER_NOT_CONFIGURED\"}");
+        assertEquals("CHECKOUT_CARRIER_NOT_CONFIGURED",assertThrows(CheckoutException.class,()->client.quote("shop",Map.of("line1","from"),Map.of("line1","to"),List.of(Map.of("sku_id","sku","product_id","product","title","Item","quantity",1)),"r",null)).code());
     }
     @Test void orderCreateLookupAbortAndStatusMapping() {
         OrderClient client=new OrderClient(base(),"order-secret");
