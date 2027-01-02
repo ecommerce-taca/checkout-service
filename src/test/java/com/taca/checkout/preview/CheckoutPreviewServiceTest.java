@@ -262,6 +262,13 @@ class CheckoutPreviewServiceTest {
         assertEquals(sumNet,summary.get("total_shipping_fee"));
         assertEquals(1_033_000L,sumTotal);
         assertEquals(sumTotal,summary.get("grand_total"));
+        long sumGoodsDiscount=shops.stream().mapToLong(s->((Number)s.get("goods_discount")).longValue()).sum();
+        long sumTotalDiscount=shops.stream().mapToLong(s->((Number)s.get("total_discount")).longValue()).sum();
+        assertEquals(0L,sumGoodsDiscount);
+        assertEquals(sumGoodsDiscount,summary.get("goods_discount"));
+        assertEquals(22_000L,sumTotalDiscount);
+        assertEquals(sumTotalDiscount,summary.get("total_discount"));
+        assertEquals(sumTotalDiscount,summary.get("discount"));
 
         // Verify CheckoutPlan -> order-service payload matches preview invariants exactly
         String token=(String)result.get("quote_token");
@@ -270,8 +277,10 @@ class CheckoutPreviewServiceTest {
         assertEquals(3,plan.children().size());
         long planNetShip=plan.children().stream().mapToLong(ch->ch.amount().shippingFee()-ch.amount().freeshipDiscount()).sum();
         long planGrandTotal=plan.children().stream().mapToLong(ch->ch.amount().grandTotal()).sum();
+        long planGoodsDiscount=plan.children().stream().mapToLong(ch->ch.amount().discount()).sum();
         assertEquals(sumNet,planNetShip);
         assertEquals(sumTotal,planGrandTotal);
+        assertEquals(sumGoodsDiscount,planGoodsDiscount);
     }
 
     @Test void shippingDimensionsPropagateToQuoteTokenAndOrderPlan() {

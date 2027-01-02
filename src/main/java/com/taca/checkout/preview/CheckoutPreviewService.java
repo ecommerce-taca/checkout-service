@@ -178,7 +178,7 @@ public class CheckoutPreviewService {
         snapshot.put("voucher_ids",input.voucherIds()==null?List.of():input.voucherIds().stream().sorted().toList());
         snapshot.put("blocked",blocked);
         List<Map<String,Object>> shops=new ArrayList<>();
-        long subtotal=0,shipping=0,discount=0,shopDiscount=0,platformDiscount=0,freeshipDiscount=0,tax=0,total=0;
+        long subtotal=0,shipping=0,goodsDiscount=0,discount=0,shopDiscount=0,platformDiscount=0,freeshipDiscount=0,tax=0,total=0;
         if (!priceShops.isEmpty()) {
             var calculated=calculator.calculate(priceShops,voucherResult.entries().stream().map(PreviewVoucherReader.Entry::voucher).toList());
             for (String warning:calculated.warnings()) {
@@ -194,6 +194,7 @@ public class CheckoutPreviewService {
                 Object estimate=shopQuote==null || shopQuote.minDays()==null?null
                         :map("min_days",shopQuote.minDays(),"max_days",shopQuote.maxDays());
                 long netShipping=Math.subtractExact(amount.shippingFee(),amount.freeshipDiscount());
+                long totalShopDiscount=Math.addExact(amount.discount(),amount.freeshipDiscount());
                 shops.add(map("shop_id",amount.shopId(),"shop_name",name,"cod_enabled",codEnabledByShop.get(amount.shopId()),
                         "carrier",shipment.carrier(),"estimate",estimate,
                         "items",items,"subtotal",amount.subtotal(),
@@ -203,13 +204,16 @@ public class CheckoutPreviewService {
                         "shop_discount",amount.shopDiscount(),
                         "platform_discount",amount.platformDiscount(),
                         "freeship_discount",amount.freeshipDiscount(),
-                        "discount",Math.addExact(amount.discount(),amount.freeshipDiscount()),
+                        "goods_discount",amount.discount(),
+                        "total_discount",totalShopDiscount,
+                        "discount",totalShopDiscount,
                         "tax",amount.tax(),"shop_total",amount.grandTotal(),"grand_total",amount.grandTotal()));
                 subtotal=Math.addExact(subtotal,amount.subtotal()); shipping=Math.addExact(shipping,amount.shippingFee());
                 shopDiscount=Math.addExact(shopDiscount,amount.shopDiscount());
                 platformDiscount=Math.addExact(platformDiscount,amount.platformDiscount());
                 freeshipDiscount=Math.addExact(freeshipDiscount,amount.freeshipDiscount());
-                discount=Math.addExact(discount,Math.addExact(amount.discount(),amount.freeshipDiscount()));
+                goodsDiscount=Math.addExact(goodsDiscount,amount.discount());
+                discount=Math.addExact(discount,totalShopDiscount);
                 tax=Math.addExact(tax,amount.tax()); total=Math.addExact(total,amount.grandTotal());
             }
         }
@@ -217,8 +221,11 @@ public class CheckoutPreviewService {
         var summary=map("subtotal",subtotal,"shipping_fee",shipping,
                 "gross_shipping_fee",shipping,"net_shipping_fee",netTotalShipping,"total_shipping_fee",netTotalShipping,
                 "shop_discount",shopDiscount,"platform_discount",platformDiscount,"freeship_discount",freeshipDiscount,
+                "goods_discount",goodsDiscount,"total_discount",discount,
                 "discount",discount,"tax",tax,"grand_total",total,"currency","VND");
-        snapshot.put("summary",map("subtotal",subtotal,"shipping_fee",shipping,"discount",discount,"tax",tax,"grand_total",total,"currency","VND"));
+        snapshot.put("summary",map("subtotal",subtotal,"shipping_fee",shipping,
+                "goods_discount",goodsDiscount,"freeship_discount",freeshipDiscount,"total_discount",discount,
+                "discount",discount,"tax",tax,"grand_total",total,"currency","VND"));
         return new Prepared(map("shops",shops,"summary",summary,"warnings",warnings),snapshot,expiry,blocked);
     }
 
