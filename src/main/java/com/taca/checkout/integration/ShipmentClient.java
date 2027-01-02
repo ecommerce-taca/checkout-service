@@ -35,8 +35,9 @@ public class ShipmentClient {
                     null,requestId,traceparent);
         } catch (UpstreamHttp.UpstreamFailure e) {
             if ("SHIPMENT_PARCEL_DATA_MISSING".equals(e.code())) {
+                Map<String, Object> details = extractParcelDetails(e.details());
                 throw new CheckoutException("CHECKOUT_PARCEL_DATA_MISSING", HttpStatus.CONFLICT,
-                        "Parcel weight or dimensions are missing for shipping quote");
+                        "Parcel weight or dimensions are missing for shipping quote", details);
             }
             if ("SHIPMENT_CARRIER_UNAVAILABLE".equals(e.code())) {
                 throw new CheckoutException("CHECKOUT_CARRIER_UNAVAILABLE", HttpStatus.SERVICE_UNAVAILABLE,
@@ -51,11 +52,8 @@ public class ShipmentClient {
         if (Boolean.FALSE.equals(data.get("available"))) {
             String reason = data.get("unavailable_reason") instanceof String s ? s.trim() : "";
             if ("PARCEL_DATA_MISSING".equals(reason)) {
-                Map<String, Object> details = new java.util.LinkedHashMap<>();
-                details.put("unavailable_reason", reason);
-                putSkuIdList(data, "missing_sku_ids", details);
-                putSkuIdList(data, "missing_actual_weight_sku_ids", details);
-                putSkuIdList(data, "missing_dimensions_sku_ids", details);
+                Map<String, Object> details = extractParcelDetails(data);
+                details.putIfAbsent("unavailable_reason", reason);
                 throw new CheckoutException("CHECKOUT_PARCEL_DATA_MISSING", HttpStatus.CONFLICT,
                         "Parcel weight or dimensions are missing for shipping quote", details);
             }
@@ -83,6 +81,17 @@ public class ShipmentClient {
             }
             return new Quote(fee,min,max,expires);
         } catch (RuntimeException e) { throw unavailable(); }
+    }
+    private static Map<String, Object> extractParcelDetails(Map<String, Object> source) {
+        Map<String, Object> details = new java.util.LinkedHashMap<>();
+        if (source == null || source.isEmpty()) return details;
+        if (source.get("unavailable_reason") instanceof String reason && !reason.isBlank()) {
+            details.put("unavailable_reason", reason.trim());
+        }
+        putSkuIdList(source, "missing_sku_ids", details);
+        putSkuIdList(source, "missing_actual_weight_sku_ids", details);
+        putSkuIdList(source, "missing_dimensions_sku_ids", details);
+        return details;
     }
     private static void putSkuIdList(Map<String, Object> source, String field, Map<String, Object> target) {
         if (source.get(field) instanceof List<?> rawList) {

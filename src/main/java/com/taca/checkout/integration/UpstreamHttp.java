@@ -70,11 +70,19 @@ public final class UpstreamHttp {
             int status=e.getStatusCode().value();
             if (status==400 || status==404 || status==409) {
                 String code=status==400?"UPSTREAM_INVALID_INPUT":status==404?"UPSTREAM_NOT_FOUND":"UPSTREAM_CONFLICT";
+                Map<String,Object> details=Map.of();
                 try {
-                    var value=JSON.readTree(e.getResponseBodyAsString()).path("error").path("code");
+                    var errorNode=JSON.readTree(e.getResponseBodyAsString()).path("error");
+                    var value=errorNode.path("code");
                     if (value.isString() && value.asString().matches("[A-Z][A-Z0-9_]{0,79}")) code=value.asString();
+                    var detailsNode=errorNode.path("details");
+                    if (detailsNode.isObject()) {
+                        @SuppressWarnings("unchecked")
+                        Map<String,Object> parsed=JSON.treeToValue(detailsNode,Map.class);
+                        if (parsed!=null && !parsed.isEmpty()) details=parsed;
+                    }
                 } catch (RuntimeException ignored) { /* An upstream may return a non-JSON error. */ }
-                throw new UpstreamFailure(status,code);
+                throw new UpstreamFailure(status,code,details);
             }
             log.warn("Dependency HTTP failure: upstream={}, status={}",upstreamAuthority(),status);
             throw unavailable();
@@ -94,8 +102,16 @@ public final class UpstreamHttp {
     public static final class UpstreamFailure extends RuntimeException {
         private final int status;
         private final String code;
-        public UpstreamFailure(int status,String code) { super(code); this.status=status; this.code=code; }
+        private final Map<String,Object> details;
+        public UpstreamFailure(int status,String code) { this(status,code,Map.of()); }
+        public UpstreamFailure(int status,String code,Map<String,Object> details) {
+            super(code);
+            this.status=status;
+            this.code=code;
+            this.details=details==null?Map.of():Map.copyOf(details);
+        }
         public int status() { return status; }
         public String code() { return code; }
+        public Map<String,Object> details() { return details; }
     }
 }
